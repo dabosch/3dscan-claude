@@ -13,11 +13,12 @@ Distance from the scanned surface to the true shape:
 
 | Run | Half of the surface within | 90% within |
 | --- | --- | --- |
+| This page, textured object, "Quick" setting (512 px) | 0.02 mm | 0.15 mm |
 | This page, textured object, images 256 px | 0.08 mm | 0.6 mm |
 | This page, plain grey object, images 256 px | 0.6 mm | 2.0 mm |
 | OpenMVS 2.4.0 (native), textured object, images 1000 px, same camera positions | 0.02 mm | 0.2 mm |
 
-The largest errors sit in the hole, the inner corners and where the object meets the mat. The images were only 256 pixels wide for this page because the tests ran without a graphics chip, so the comparison favours OpenMVS.
+The largest errors sit in the hole, the inner corners and where the object meets the mat. "Quick" was tested only on the textured object. Without a graphics chip it took 9 minutes, and OpenMVS took about 7 on the same machine.
 
 These numbers come from 36 simulated photos (2000 × 1500 pixels, with noise, blur, shadows, lens distortion and focus variation) of a 69 × 56 × 45 mm test object. **Real photos have not been tested yet**, and will be worse: print errors, a curved mat, motion blur and shiny surfaces all add error.
 
