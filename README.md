@@ -10,10 +10,10 @@ Turns photos of an object on a printed marker mat into a closed 3D mesh in real 
    - about 16 from about 50°
    - 3 or 4 from almost straight above
 3. **Open the page**, https://dabosch.github.io/3dscan-claude/, and get the photos in, one of two ways:
-   - *Use the camera*: the live view finds the mat, shows which of the 31 angles are missing, and takes each photo when you hold still. Nothing ends up in your gallery. The photos are kept in the browser until you press *Remove all*, so a reload doesn't lose them.
+   - *Use the camera*: the live view finds the mat, shows which of the 31 angles are missing, and takes each photo by itself while you move slowly around the object, or slowly turn the mat with the object on it. It keeps sharp frames of the live video, about 5 megapixels each. Still photos would be larger, but a phone needs a second or more for each. Nothing ends up in your gallery. The photos are kept in the browser until you press *Remove all*, so a reload doesn't lose them.
    - *Choose photos*: pick photos you already took.
 
-   *For the underside*, press *Turn the object for the underside*, lay the object on its side or upside down, and photograph it all around again. The page joins the positions by itself.
+   *For the underside*, press *Turn the object for the underside*, lay the object on its side or upside down, and photograph it all around again. The page joins the positions by itself. Every position needs plenty of surface in common with at least one other. For an object that lies on one side and then on the other, add a third, standing position that links the two.
 
    Then press *Build the 3D model* and save the STL. *Save photos (zip)* keeps the photos, positions and mat measurements in one file, and *Choose photos or zip* loads it again. On a phone, a large scan is saved in parts of about 20 MB. Select all parts when you load them. After a run, *Save debug images (zip)* has the processed images.
 4. **In OpenSCAD**: `import("scan.stl");` The mat surface of position 1 is z = 0 and the mat centre is the origin.
@@ -36,7 +36,7 @@ Matte objects with visible grain, print or texture scan best. Plain surfaces giv
 | --- | --- |
 | `index.html`, `src/app.js` | The page |
 | `src/mat.js`, `src/markers.js` | Mat geometry and the PDF |
-| `src/capture.js`, `src/store.js` | Live camera view, and keeping its photos in the browser |
+| `src/capture.js`, `src/eye.js`, `src/eye-worker.js`, `src/store.js` | Live camera view, finding the mat in the background, and keeping its photos in the browser |
 | `src/detect.js` | Finds the mat in a photo (OpenCV, WebAssembly) |
 | `src/solve.js` | Camera positions and lens calibration |
 | `src/gpu.js` | Mat removal, depth and fusion on the graphics chip (WebGL2) |

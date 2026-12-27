@@ -21,8 +21,13 @@ function contrast(gray, n) { // brightness minus its local average, so that only
 export function prepare(s) { // signed distance in mm everywhere, sharpened by the measured field near the surface
   const inside = Uint8Array.from(s.f, v => v < 0 ? 1 : 0), out = edt(inside, s.n), inn = edt(inside.map(v => 1 - v), s.n), sd = new Float32Array(s.f.length);
   for (let i = 0; i < sd.length; i++) { const e = (inside[i] ? .5 - inn[i] : out[i] - .5) * s.h; sd[i] = s.w[i] >= .3 && Math.abs(s.f[i]) < .8 ? s.f[i] * s.trunc : e; }
-  const c = [0, 0, 0]; let m = 0; for (let i = 0; i < sd.length; i++) if (inside[i]) { c[0] += i % s.n[0]; c[1] += ((i / s.n[0]) | 0) % s.n[1]; c[2] += (i / s.n[0] / s.n[1]) | 0; m++; } s.c = c.map((v, k) => (v / m + .5) * s.h + s.O[k]); s.sd = sd; s.tex = contrast(s.gray, s.n); return s;
+  const c = [0, 0, 0]; let m = 0; for (let i = 0; i < sd.length; i++) if (inside[i]) { c[0] += i % s.n[0]; c[1] += ((i / s.n[0]) | 0) % s.n[1]; c[2] += (i / s.n[0] / s.n[1]) | 0; m++; } s.c = c.map((v, k) => (v / m + .5) * s.h + s.O[k]); s.sd = sd;
+  // Solid space that no photo measured is only filled in: the side the object lies on, for example. The other scan may well see a surface there.
+  const seen = edt(Uint8Array.from(s.f, (v, i) => s.gray[i] >= 0 ? 1 : 0), s.n); s.guess = Uint8Array.from(sd, (v, i) => v < 1.5 * s.h && seen[i] * s.h > Math.abs(v) + 2 * s.h ? 1 : 0);
+  s.tex = contrast(s.gray, s.n); return s;
 }
+function guessed(s, x, y, z) { const i = Math.floor((x - s.O[0]) / s.h), j = Math.floor((y - s.O[1]) / s.h), k = Math.floor((z - s.O[2]) / s.h); return i >= 0 && j >= 0 && k >= 0 && i < s.n[0] && j < s.n[1] && k < s.n[2] && s.guess[(k * s.n[1] + j) * s.n[0] + i]; }
+const UNKNOWN = .4; // cost of a point where the other scan knows nothing: worse than a match, better than a contradiction
 const G = [0, 0, 0, 0]; // value and gradient of the last lookup
 function look(s, x, y, z) {
   const [X, Y, Z] = s.n, u = [(x - s.O[0]) / s.h - .5, (y - s.O[1]) / s.h - .5, (z - s.O[2]) / s.h - .5], c = [0, 0, 0], e = [0, 0, 0]; let ex = 0;
@@ -39,9 +44,9 @@ function fit(A, B, T, m, iters, c0, c1) { // m points from each side, robust dis
   let { R, t } = T, cost = 0; const sa = Math.max(1, Math.floor(A.pts.length / 3 / m)), sb = Math.max(1, Math.floor(B.pts.length / 3 / m));
   for (let it = 0; it <= iters; it++) {
     const c = it === iters ? 1.5 : c0 * (c1 / c0) ** (it / Math.max(1, iters - 1)), H = new Float64Array(36), g = new Float64Array(6), J = [0, 0, 0, 0, 0, 0]; cost = 0; let k = 0;
-    const add = r => { const q = r * r / (c * c); cost += q / (1 + q); k++; const w = 1 / (1 + q) ** 2; for (let i = 0; i < 6; i++) { g[i] -= w * J[i] * r; for (let j = 0; j < 6; j++) H[i * 6 + j] += w * J[i] * J[j]; } };
-    for (let i = 0; i < B.pts.length; i += 3 * sb) { const v = app(R, [B.pts[i], B.pts[i + 1], B.pts[i + 2]]), r = look(A, v[0] + t[0], v[1] + t[1], v[2] + t[2]), n = [G[1], G[2], G[3]], x = cross(v, n); for (let q = 0; q < 3; q++) { J[q] = x[q]; J[q + 3] = n[q]; } add(r); }
-    const Rt = tr(R); for (let i = 0; i < A.pts.length; i += 3 * sa) { const v = [A.pts[i] - t[0], A.pts[i + 1] - t[1], A.pts[i + 2] - t[2]], p = app(Rt, v), r = look(B, p[0], p[1], p[2]), n = app(R, [G[1], G[2], G[3]]), x = cross(v, n); for (let q = 0; q < 3; q++) { J[q] = -x[q]; J[q + 3] = -n[q]; } add(r); }
+    const add = (r, no) => { if (no) { cost += UNKNOWN; k++; return; } const q = r * r / (c * c); cost += q / (1 + q); k++; const w = 1 / (1 + q) ** 2; for (let i = 0; i < 6; i++) { g[i] -= w * J[i] * r; for (let j = 0; j < 6; j++) H[i * 6 + j] += w * J[i] * J[j]; } };
+    for (let i = 0; i < B.pts.length; i += 3 * sb) { const v = app(R, [B.pts[i], B.pts[i + 1], B.pts[i + 2]]), r = look(A, v[0] + t[0], v[1] + t[1], v[2] + t[2]), n = [G[1], G[2], G[3]], x = cross(v, n); for (let q = 0; q < 3; q++) { J[q] = x[q]; J[q + 3] = n[q]; } add(r, guessed(A, v[0] + t[0], v[1] + t[1], v[2] + t[2])); }
+    const Rt = tr(R); for (let i = 0; i < A.pts.length; i += 3 * sa) { const v = [A.pts[i] - t[0], A.pts[i + 1] - t[1], A.pts[i + 2] - t[2]], p = app(Rt, v), r = look(B, p[0], p[1], p[2]), n = app(R, [G[1], G[2], G[3]]), x = cross(v, n); for (let q = 0; q < 3; q++) { J[q] = -x[q]; J[q + 3] = -n[q]; } add(r, guessed(B, p[0], p[1], p[2])); }
     cost /= k; if (it === iters) break; const d = solve6(H, g), a = Math.hypot(d[0], d[1], d[2]); if (!Number.isFinite(a)) return { R, t, cost: 9 };
     const lim = Math.min(1, .35 / Math.max(a, 1e-9)), h = a * lim / 2, s = a > 1e-12 ? Math.sin(h) / a : 0; R = mul(quat(d[0] * s, d[1] * s, d[2] * s, Math.cos(h)), R); t = t.map((v, i) => v + d[3 + i] * lim); // rotation about the origin of A applied to R only
   }
@@ -54,7 +59,7 @@ function texture(A, B, { R, t }) { // correlation of the surface pattern where b
   } return { corr: n < 200 ? 0 : ab / Math.sqrt(aa * bb + 1e-12), n };
 }
 const turn = (P, Q) => { const M = mul(P, tr(Q)); return Math.acos(Math.max(-1, Math.min(1, (M[0] + M[4] + M[8] - 1) / 2))) * 180 / Math.PI; };
-export async function register(A, B, progress = () => { }) { // -> {R, t, fit (median mm), inliers, corr, unsure}
+export async function register(A, B, progress = () => { }) { // -> {R, t, fit (median mm), inliers, shared (part of B that A knows about), corr, unsure}
   const N = 1000, first = [], phi = Math.SQRT2, psi = 1.533751168755204288118041; let last = performance.now();
   for (let i = 0; i < N; i++) { // evenly spread rotations (super-Fibonacci spiral)
     const s = i + .5, r = Math.sqrt(s / N), q = Math.sqrt(1 - s / N), a = 2 * Math.PI * s / phi, b = 2 * Math.PI * s / psi, R = quat(r * Math.sin(a), r * Math.cos(a), q * Math.sin(b), q * Math.cos(b)), v = app(R, B.c);
@@ -63,8 +68,25 @@ export async function register(A, B, progress = () => { }) { // -> {R, t, fit (m
   const pick = (list, m, ang) => { const o = []; for (const x of list.sort((a, b) => a.cost - b.cost)) { if (o.length >= m) break; if (!o.some(y => turn(x.R, y.R) < ang)) o.push(x); } return o; };
   const second = []; for (const x of pick(first, 60, 6)) { second.push(fit(A, B, x, 500, 14, 5, 1.2)); await new Promise(r => setTimeout(r)); progress(.85); }
   const third = pick(second, 8, 8).map(x => { const y = fit(A, B, x, 4000, 12, 1.5, .6), c = texture(A, B, y); return { ...y, ...c, score: y.cost * (1 - .5 * Math.max(0, Math.min(1, c.corr / .25))) }; }).sort((a, b) => a.score - b.score); progress(1);
-  const T = third[0], r = []; for (let i = 0; i < B.pts.length; i += 3) { const v = app(T.R, [B.pts[i], B.pts[i + 1], B.pts[i + 2]]); r.push(Math.abs(look(A, v[0] + T.t[0], v[1] + T.t[1], v[2] + T.t[2]))); } r.sort((a, b) => a - b);
-  return { R: T.R, t: T.t, fit: r[r.length >> 1], inliers: r.filter(v => v < 1.5).length / r.length, corr: T.corr, unsure: third.length > 1 && third[1].score < T.score * 1.15, tries: third.map(x => [x.cost, x.corr, x.score]) };
+  const T = third[0], r = []; for (let i = 0; i < B.pts.length; i += 3) { const v = app(T.R, [B.pts[i], B.pts[i + 1], B.pts[i + 2]]); if (!guessed(A, v[0] + T.t[0], v[1] + T.t[1], v[2] + T.t[2])) r.push(Math.abs(look(A, v[0] + T.t[0], v[1] + T.t[1], v[2] + T.t[2]))); } r.sort((a, b) => a - b);
+  return { R: T.R, t: T.t, fit: r[r.length >> 1], inliers: r.filter(v => v < 1.5).length / r.length, shared: r.length / (B.pts.length / 3), corr: T.corr, unsure: third.some(x => turn(x.R, T.R) > 8 && x.score < T.score * 1.15), tries: third.map(x => [x.cost, x.corr, x.score, turn(x.R, T.R)]) };
 }
 export const joinPoint = ({ R, t }, p) => app(R, p).map((v, k) => v + t[k]);
 export const joinCamera = ({ R, t }, v) => ({ ...v, C: joinPoint({ R, t }, v.C), R: mul(v.R, tr(R)) });
+export const chain = (a, b) => ({ R: mul(a.R, b.R), t: joinPoint(a, b.t) }); // b first, then a
+// Final adjustment: each position in turn is fitted to all others at once, so small errors do not add up along the chain. The first one stays put.
+export function settle(scans, Ts) {
+  const I = { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] }, T = Ts.map(x => x ? { ...x } : { ...I }), each = (s, f) => { const st = Math.max(1, Math.floor(s.pts.length / 3 / 4000)); for (let i = 0; i < s.pts.length; i += 3 * st) f([s.pts[i], s.pts[i + 1], s.pts[i + 2]]); };
+  const back = (T, x) => app(tr(T.R), x.map((v, k) => v - T.t[k]));
+  for (let round = 0; round < 12; round++) for (let q = 1; q < scans.length; q++) {
+    const c = round < 6 ? 1.5 : .6, H = new Float64Array(36), g = new Float64Array(6), B = scans[q], Q = T[q];
+    const add = (v, n, sign, r) => { const x = cross(v, n), J = [...x, ...n], w = 1 / (1 + r * r / (c * c)) ** 2; for (let i = 0; i < 6; i++) { g[i] -= w * sign * J[i] * r; for (let j = 0; j < 6; j++) H[i * 6 + j] += w * J[i] * J[j]; } };
+    for (let p = 0; p < scans.length; p++) if (p !== q) {
+      const A = scans[p], P = T[p];
+      each(B, b => { const v = app(Q.R, b), a = back(P, v.map((x, k) => x + Q.t[k])); if (guessed(A, ...a)) return; const r = look(A, ...a); add(v, app(P.R, [G[1], G[2], G[3]]), 1, r); });
+      each(A, a => { const v = joinPoint(P, a).map((x, k) => x - Q.t[k]), b = app(tr(Q.R), v); if (guessed(B, ...b)) return; const r = look(B, ...b); add(v, app(Q.R, [G[1], G[2], G[3]]), -1, r); });
+    }
+    const d = solve6(H, g), a = Math.hypot(d[0], d[1], d[2]); if (!Number.isFinite(a) || a > .1) continue; const s = a > 1e-12 ? Math.sin(a / 2) / a : 0; T[q] = { ...Q, R: mul(quat(d[0] * s, d[1] * s, d[2] * s, Math.cos(a / 2)), Q.R), t: Q.t.map((x, k) => x + d[3 + k]) };
+  }
+  return T;
+}

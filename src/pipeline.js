@@ -1,7 +1,7 @@
 // cameras + photos -> closed mesh in millimetres. Photos of several object positions are joined.
 import { Recon } from './gpu.js';
 import { smooth, components, extract } from './mesh.js';
-import { prepare, register, joinPoint } from './register.js';
+import { prepare, register, joinPoint, chain, settle } from './register.js';
 import { MW, MH } from './mat.js';
 // Box around the main cluster of measured points, or null when there are too few to tell.
 function tightBox(pts, O, n, h) {
@@ -49,7 +49,7 @@ const layers = ps => ps.flatMap(p => p.more ? [p, { ...p.more, T: p.T }] : [p]),
 async function sketch(R, p, S) {
   const h = Math.max(Math.max(...p.ext) / 110, .3), O = [p.a[0] - 2 * h, p.a[1] - 2 * h, -3 * h], n = p.b.map((v, k) => Math.ceil((v - O[k]) / h) + 2), trunc = Math.max(3 * h, 1), v = await R.fuse(layers([p]), S, O, n, h, trunc, null, true), f = smooth(v, n, 4, .25), m = extract(f, n, O, h); if (!m) throw new Error(p.name + ': no closed surface found.');
   const inside = components(Uint8Array.from(f, x => x < 0 ? 1 : 0), n), big = inside.size.indexOf(Math.max(...inside.size)); for (let i = 0; i < f.length; i++) if (f[i] < 0 && inside.lab[i] !== big) f[i] = 1;
-  const pts = [], idx = []; for (let i = 0; i < m.vert.length; i += 3) { const q = [m.vert[i], m.vert[i + 1], m.vert[i + 2]], o = q.map((x, k) => Math.floor((x - O[k]) / h)), j = (o[2] * n[1] + o[1]) * n[0] + o[0]; if (q[2] > 1.5 && v.w[j] >= .5) idx.push(q); }
+  const pts = [], idx = []; for (let i = 0; i < m.vert.length; i += 3) { const q = [m.vert[i], m.vert[i + 1], m.vert[i + 2]], o = q.map((x, k) => Math.floor((x - O[k]) / h)), j = (o[2] * n[1] + o[1]) * n[0] + o[0]; if (q[2] > 1.5 && v.gray[j] >= 0) idx.push(q); } // measured surface only, not filled in
   let s = 7; for (let i = idx.length - 1; i > 0; i--) { s = (s * 1103515245 + 12345) % 2147483648; const j = s % (i + 1);[idx[i], idx[j]] = [idx[j], idx[i]]; } for (const q of idx) { pts.push(q[0], q[1], q[2]); }
   return prepare({ f, w: v.w, gray: v.gray, n, O, h, trunc, pts: new Float32Array(pts) });
 }
@@ -60,12 +60,21 @@ export async function reconstruct({ cams, getPhoto, matScale = [1, 1], S = 768, 
     for (const k of ids) ps.push(await measure(R, { cams: cams.filter(c => (c.view.pass ?? 0) === k), name: `Position ${k + 1}`, getPhoto, matScale, S, height, T, progress, debug }));
     if (ps.length > 1) {
       const sk = []; for (const p of ps) { progress(`${p.name}: rough shape`, sk.length / ps.length); sk.push(await sketch(R, p, S)); } if (keep) await keep(sk);
-      const ok = [ps[0]]; for (let i = 1; i < ps.length; i++) {
-        const m = sk[i].pts.length < 900 || sk[0].pts.length < 900 ? null : await register(sk[0], sk[i], v => progress(`Working out how the object was turned for position ${i + 1}`, v)), good = m && m.inliers > .55;
-        if (m) T(`Position ${i + 1} fits position 1 within ${m.fit.toFixed(2)} mm, ${(m.inliers * 100).toFixed(0)}% of the surface matches, surface pattern match ${m.corr.toFixed(2)}`);
-        if (!good) { warn(`Position ${i + 1} could not be joined to position 1, so it was left out. The two positions need plenty of surface in common.`); drop(R, ps[i]); continue; }
-        if (m.unsure) warn(`Position ${i + 1} fits in more than one way, because the object looks similar from several sides. Check the result.`); ps[i].T = m; ok.push(ps[i]);
-      } ps = ok;
+      // Two positions may share too little, like an object lying on one side and then on the other. So each one may join through any other.
+      const tried = new Map(), pair = async (p, q) => { // how q lies on p
+        const key = p + '>' + q; if (tried.has(key)) return tried.get(key); let m = null;
+        if (sk[p].pts.length >= 900 && sk[q].pts.length >= 900) { m = await register(sk[p], sk[q], v => progress(`Working out how the object was turned: position ${q + 1} on ${p + 1}`, v)); T(`Position ${q + 1} on position ${p + 1}: fits within ${m.fit.toFixed(2)} mm, ${(m.inliers * 100).toFixed(0)}% of the shared surface matches, ${(m.shared * 100).toFixed(0)}% shared, surface pattern match ${m.corr.toFixed(2)}`); if (m.inliers < .55 || m.shared < .25) m = null; }
+        tried.set(key, m); return m;
+      };
+      let group = [0]; for (let root = 0; root < ps.length - 1; root++) {
+        const g = [root], left = ps.map((_, i) => i).filter(i => i !== root); ps[root].T = undefined;
+        for (;;) { let best = null; for (const q of left) for (const p of g) { const m = await pair(p, q); if (m && (!best || m.inliers > best.m.inliers)) best = { m, p, q }; } if (!best) break;
+          const { m, p, q } = best, t = ps[p].T; ps[q].T = t ? { ...m, ...chain(t, m) } : m; g.push(q); left.splice(left.indexOf(q), 1); }
+        if (g.length > 1) { group = g; break; }
+      }
+      ps.forEach((p, i) => { if (!group.includes(i)) { warn(`Position ${i + 1} could not be joined to the others, so it was left out. Every position needs plenty of surface in common with at least one other.`); drop(R, p); } else if (p.T?.unsure) warn(`Position ${i + 1} fits in more than one way, because the object looks similar from several sides. Check the result.`); });
+      if (group[0]) warn(`Position 1 did not join, so the model stands as in position ${group[0] + 1}.`); if (group.length > 1) settle(group.map(i => sk[i]), group.map(i => ps[i].T)).forEach((T, k) => { if (k) ps[group[k]].T = T; });
+      ps = group.map(i => ps[i]);
     }
     let { a, b } = ps[0], h; a = [...a]; b = [...b]; // common box: where all positions agree the object can be
     for (const p of ps.slice(1)) { const c = []; for (let i = 0; i < 8; i++) c.push(joinPoint(p.T, [i & 1 ? p.b[0] : p.a[0], i & 2 ? p.b[1] : p.a[1], i & 4 ? p.b[2] : p.a[2]])); for (let k = 0; k < 3; k++) { a[k] = Math.max(a[k], Math.min(...c.map(q => q[k]))); b[k] = Math.min(b[k], Math.max(...c.map(q => q[k]))); } }
