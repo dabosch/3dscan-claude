@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Photo scanner</title>
+<meta name="claude:search" content="Turns phone photos of an object on a printed marker mat into a closed 3D mesh in real millimetres. Print the A4 mat, add 30 to 50 photos, and save an STL for OpenSCAD or 3D printing. Everything runs in the browser. Also called photogrammetry, 3D scanner or photo to STL.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;750&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111318);--ink:light-dark(#101114,#f2f1ec);--soft:light-dark(#5b5e66,#a9acb5);--line:light-dark(#d5d6da,#363a44);--hi:#ffcf24;--stage:#1c2f52}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,52px) max(5vw,16px)}.in{max-width:1160px;margin:auto}
+header{background:var(--hi);color:#101114}
+header .in{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:center}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 12px;font-weight:750}h2{font-size:24px;line-height:1.2;margin:0 0 14px;font-weight:750}p{margin:0 0 14px;max-width:62ch}
+header svg{width:100%;height:auto;display:block}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 48px}
+button,.pick{font:600 16px/1.2 Archivo,system-ui,sans-serif;min-height:46px;padding:12px 20px;border:2px solid var(--ink);background:none;color:inherit;border-radius:4px;cursor:pointer;display:inline-flex;align-items:center}
+button.main{background:var(--ink);color:var(--bg)}button:disabled{opacity:.4;cursor:default}header button{border-color:#101114}
+:focus-visible,input:focus-visible+.pick{outline:3px solid #2f7cff;outline-offset:3px}
+#drop{border:2px dashed var(--line);border-radius:4px;padding:24px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}#drop.over{border-color:var(--ink);background:color-mix(in srgb,var(--hi) 20%,transparent)}
+#files{position:absolute;opacity:0;width:1px;height:1px}
+label.f{display:block;font-weight:600}label.f span{display:block;font-weight:400;color:var(--soft);font-size:14px}
+.f input,.f select{font:16px Archivo,system-ui,sans-serif;width:100%;min-height:46px;margin-top:6px;padding:8px 12px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:end;margin-bottom:22px}
+.bad{color:light-dark(#b3120c,#ff8f85);font-weight:600}#msg:empty{display:none}#msg{margin-top:14px}
+progress{width:100%;height:14px;accent-color:light-dark(#101114,#ffcf24)}
+#log{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;color:var(--soft);margin:12px 0 0}
+#dome{width:100%;max-width:320px}.sheet{fill:var(--hi)}.ray{stroke:var(--line);stroke-width:.6}.cam{fill:var(--ink)}
+ul{padding-left:20px;margin:0}li{margin-bottom:6px}
+#done{background:var(--stage);color:#fff}#done button{border-color:#fff}#done button.main{background:var(--hi);color:#101114;border-color:var(--hi)}
+#view{width:100%;height:min(60vh,520px);display:block;touch-action:none;cursor:grab}
+dl{display:flex;flex-wrap:wrap;gap:12px 40px;margin:0 0 20px}dt{font-size:14px;opacity:.8}dd{margin:0;font-size:26px;font-weight:750}
+code{background:#ffffff1c;padding:2px 6px;border-radius:3px;overflow-wrap:anywhere}
+@media(max-width:760px){header .in,.cols{grid-template-columns:minmax(0,1fr)}header svg{max-width:340px}}
+@media(max-width:420px){.grid{grid-template-columns:minmax(0,1fr)}}
+</style></head><body>
+<header class="band"><div class="in"><div><h1>Photo scanner</h1>
+<p>Photograph an object on the marker mat. This page works out its shape and true size, and gives you an STL for OpenSCAD. The photos stay on this device.</p>
+<button id="mat">Save the A4 mat (PDF)</button></div>
+<svg viewBox="0 0 420 250" role="img" aria-label="An object on the marker mat, photographed from a low circle and a high circle"><g fill="none" stroke="#101114" stroke-width="2" stroke-dasharray="3 6"><ellipse cx="210" cy="150" rx="195" ry="62"/><ellipse cx="210" cy="72" rx="118" ry="36"/></g><path d="M210 112 330 160 210 212 90 160z" fill="#fff"/><path d="M210 112l30 12-30 12-30-12zM150 136l30 12-30 12-30-12zM270 136l30 12-30 12-30-12zM210 160l30 12-30 13-30-13zM150 160l0 0zM150 173l30 13-15 6-30-13zM270 173l-30 13 15 6 30-13z" fill="#101114"/><path d="M175 120l35-14 35 14v38l-35 15-35-15z" fill="#d8542f"/><path d="M210 135l35-15v38l-35 15z" fill="#a33a1c"/><path d="M175 120l35-14 35 14-35 15z" fill="#f08a63"/><g id="ph"></g></svg>
+</div></header>
+<main>
+<section class="band"><div class="in cols"><div><h2>Take the photos</h2><ul>
+<li>Put the object in the middle of the mat. Don't move it on the mat. You can turn the mat itself.</li>
+<li>Take about 16 photos in a low circle, about 30° above the table, 16 from about 50°, and 3 or 4 from almost straight above.</li>
+<li>Use the main 1× camera, no zoom, no portrait mode. Keep object and most of the mat sharp and in view.</li>
+<li>Use soft, even light. Shiny, transparent or completely plain surfaces scan badly. Bits of patterned tape or a dusting of chalk help.</li></ul></div>
+<div><h2>Add them here</h2><div id="drop"><input id="files" type="file" accept="image/jpeg,image/png,image/webp" multiple><label class="pick" for="files">Choose photos</label><span id="count" aria-live="polite">No photos yet</span><button id="clear" hidden>Remove all</button></div></div>
+</div></section>
+<section class="band" style="padding-top:0"><div class="in"><h2>Set the scale</h2><div class="grid">
+<label class="f" for="mw">Bottom scale, 0 to 18 cm<span>Measured on your print, in mm</span><input id="mw" type="number" step="0.1" value="180" inputmode="decimal"></label>
+<label class="f" for="mh">Left scale, 0 to 26 cm<span>Measured on your print, in mm</span><input id="mh" type="number" step="0.1" value="260" inputmode="decimal"></label>
+<label class="f" for="detail">Detail<span>Higher needs a stronger graphics chip</span><select id="detail"><option value="512,150">Quick</option><option value="768,220" selected>Normal</option><option value="1024,300">Fine</option></select></label>
+<label class="f" for="maxh">Tallest the object could be<span>In mm</span><input id="maxh" type="number" value="180" inputmode="numeric"></label></div>
+<button id="go" class="main" disabled>Build the 3D model</button><p id="msg" role="alert"></p></div></section>
+<section class="band" id="work" style="padding-top:0" hidden><div class="in cols"><div><h2 id="step" aria-live="polite">Starting</h2><progress id="bar" max="1" value="0"></progress><div id="log"></div></div>
+<div id="views" hidden><h2>Where the photos were taken</h2><svg id="dome" viewBox="-112 -112 224 224" role="img" aria-label="Camera positions from above"></svg><ul id="tips"></ul></div></div></section>
+<section class="band" id="done" hidden><div class="in"><h2>Your scan</h2><canvas id="view" tabindex="0" aria-label="3D model, drag to turn"></canvas>
+<dl><div><dt>Size</dt><dd id="dims"></dd></div><div><dt>Volume</dt><dd id="vol"></dd></div><div><dt>Photos used</dt><dd id="used"></dd></div></dl>
+<p><button id="stl" class="main">Save STL</button></p><p>In OpenSCAD: <code>import("scan.stl");</code> The mat is at z = 0. Check one dimension with calipers. Areas no camera could see are filled in.</p></div></section>
+</main>
+<script>{let s='';for(let i=0;i<14;i++){const a=i/14*6.283;s+=`<circle cx="${210+195*Math.cos(a)}" cy="${150+62*Math.sin(a)}" r="5"/>`;if(i<9)s+=`<circle cx="${210+118*Math.cos(i/9*6.283)}" cy="${72+36*Math.sin(i/9*6.283)}" r="5"/>`}document.getElementById('ph').innerHTML=s}</script>
+<script type="module" src="src/app.js"></script>
+</body></html>

@@ -1,0 +1,81 @@
+import { matPDF } from './mat.js';
+import { detect } from './detect.js';
+import { calibrate } from './solve.js';
+import { reconstruct } from './pipeline.js';
+import { stl, closedAsSTL } from './mesh.js';
+import { exif } from './exif.js';
+import { viewer } from './viewer.js';
+const $ = id => document.getElementById(id), MAXSIDE = 4096, tick = () => new Promise(r => setTimeout(r));
+let files = [], running = false, result = null;
+
+// saving: through claude.ai when hosted there, otherwise a normal browser download
+const claudeSave = self.claude?.use ? self.claude.use('downloads').catch(() => null) : Promise.resolve(null);
+async function save(filename, data, type) {
+  if (self.claude?.use) {
+    const d = await claudeSave; if (!d) throw new Error('Saving files is not available in this view. Open the page on claude.ai in a browser.');
+    try { await d.save({ filename, data: new Blob([data], { type }) }); } catch (e) { if (e.code !== 'declined') throw e; } return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+const note = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; };
+const guard = f => async () => { try { await f(); } catch (e) { note(e.message || String(e), true); } };
+const bar = (label, v) => { $('step').textContent = label; $('bar').value = v; };
+const log = t => { $('log').textContent += t + '\n'; };
+
+let cvP; function loadCV() {
+  return cvP ??= new Promise((ok, no) => {
+    const s = document.createElement('script'); s.src = 'vendor/opencv.js'; s.onerror = () => { cvP = null; no(new Error('The marker detector could not be loaded.')); };
+    s.onload = async () => { try { let cv = self.cv; if (cv instanceof Promise) cv = await cv; else if (!cv.Mat) await new Promise(r => { cv.onRuntimeInitialized = r; }); ok([cv]); } catch (e) { no(e); } }; document.head.append(s);
+  });
+}
+async function decode(file) { // upright bitmap, at most MAXSIDE long
+  const b = await createImageBitmap(file), s = Math.min(1, MAXSIDE / Math.max(b.width, b.height)); if (s === 1) return b;
+  const c = new OffscreenCanvas(Math.round(b.width * s), Math.round(b.height * s)); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); b.close(); return c.transferToImageBitmap();
+}
+function addFiles(list) {
+  const seen = new Set(files.map(f => f.name + f.size)); for (const f of list) if (/^image\//.test(f.type) && !seen.has(f.name + f.size)) files.push(f);
+  $('count').textContent = files.length ? `${files.length} photos chosen` : 'No photos yet'; $('go').disabled = files.length < 8 || running; $('clear').hidden = !files.length;
+  note(files.length && files.length < 8 ? 'At least 8 photos are needed. 30 to 50 work best.' : '');
+}
+function dome(cams, bad) { // camera positions seen from above
+  const m = Math.max(...cams.map(c => Math.hypot(c.C[0], c.C[1])), 150) * 1.1, k = 100 / m, NS = 'http://www.w3.org/2000/svg', g = $('dome'); g.replaceChildren();
+  const el = (n, a) => { const e = document.createElementNS(NS, n); for (const q in a) e.setAttribute(q, a[q]); g.append(e); };
+  el('rect', { x: -105 * k, y: -148.5 * k, width: 210 * k, height: 297 * k, class: 'sheet' }); for (const c of cams) { el('line', { x1: 0, y1: 0, x2: c.C[0] * k, y2: -c.C[1] * k, class: 'ray' }); el('circle', { cx: c.C[0] * k, cy: -c.C[1] * k, r: 3.2, class: 'cam' }); }
+  const az = cams.filter(c => Math.hypot(c.C[0], c.C[1]) > 60).map(c => Math.atan2(c.C[1], c.C[0]) * 180 / Math.PI).sort((a, b) => a - b); let gap = az.length ? 0 : 360; az.forEach((a, i) => { gap = Math.max(gap, i ? a - az[i - 1] : a + 360 - az[az.length - 1]); });
+  const low = cams.filter(c => c.C[2] / Math.hypot(...c.C) < .6).length, high = cams.filter(c => c.C[2] / Math.hypot(...c.C) > .85).length, tips = [];
+  if (gap > 45) tips.push(`There is a ${Math.round(gap)}° gap in the circle around the object. Add photos there.`); if (low < 8) tips.push('Few low photos. Sides and undercuts need a circle from about 30° above the table.'); if (!high) tips.push('No photo from almost straight above. Add two or three.');
+  if (bad.length) tips.push(`Not used, too little of the mat visible or sharp: ${bad.join(', ')}.`); $('tips').replaceChildren(...tips.map(t => { const li = document.createElement('li'); li.textContent = t; return li; })); $('views').hidden = false;
+}
+async function run() {
+  if (running) return; running = true; $('go').disabled = true; $('work').hidden = false; $('done').hidden = true; $('log').textContent = ''; note('');
+  try {
+    const sx = +$('mw').value / 180, sy = +$('mh').value / 260; if (!(Math.abs(sx - 1) < .15 && Math.abs(sy - 1) < .15)) throw new Error('Check the two scale lengths: they should be close to 180 and 260 mm.');
+    bar('Loading the marker detector', 0); const [cv] = await loadCV(), views = [], bad = [], cn = new OffscreenCanvas(1, 1), cx = cn.getContext('2d', { willReadFrequently: true });
+    for (const [i, file] of files.entries()) {
+      bar(`Finding the mat in photo ${i + 1} of ${files.length}`, i / files.length); let b; try { b = await decode(file); } catch { bad.push(file.name + ' (unreadable)'); continue; }
+      const s = Math.min(1, 2400 / Math.max(b.width, b.height)), w = cn.width = Math.round(b.width * s), h = cn.height = Math.round(b.height * s), W = b.width, H = b.height; cx.drawImage(b, 0, 0, w, h); b.close();
+      const d = detect(cv, cx.getImageData(0, 0, w, h)), e = await exif(file); if (d.ids.length < 10) { bad.push(file.name); continue; }
+      const f0 = e?.f35 ? e.f35 / 43.27 * Math.hypot(W, H) : 0;
+      views.push({ ids: d.ids, pts: d.pts.map((v, k) => (v + .5) * (k & 1 ? H / h : W / w) - .5), w: W, h: H, key: `${W}x${H}/${e?.focal || 0}/${e?.f35 || 0}`, f0, file }); await tick();
+    }
+    if (views.length < 8) throw new Error(`The mat was only found in ${views.length} photos. Keep most of the checker pattern in view and in focus.`);
+    bar('Working out the camera positions', .5); await tick(); let cams = calibrate(views, [sx, sy]); const med = cams.map(c => c.rms).sort((a, b) => a - b)[cams.length >> 1];
+    cams = cams.filter(c => { const ok = c.rms < Math.max(4 * med, 2) && c.C[2] > 0; if (!ok) bad.push(c.view.file.name); return ok; }); if (cams.length < 8) throw new Error('Too few photos fit together. Is the mat flat, and did the object stay still on it?');
+    log(`${cams.length} photos used, mat fits within ${med.toFixed(2)} pixels`); if (med > 1.5) log('That is a loose fit. The mat may be curved.'); dome(cams, bad);
+    const [S, vox] = $('detail').value.split(',').map(Number), limit = Math.max(20, +$('maxh').value || 180);
+    const m = await reconstruct({ cams, getPhoto: v => decode(v.file), matScale: [sx, sy], S, vox, height: limit, canvas: new OffscreenCanvas(1, 1), log, progress: bar });
+    bar('Simplifying the mesh', .5); await tick(); const { default: Module } = await import('../vendor/manifold.js'), w = await Module(); w.setup();
+    let M = new w.Manifold(new w.Mesh({ numProp: 3, vertProperties: m.vert, triVerts: m.tri })); if (M.status() !== 'NoError') throw new Error('The surface is not closed: ' + M.status()); M = M.decompose().sort((p, q) => q.volume() - p.volume())[0]; 
+    let o; for (const t of [.12, .1, .14, .08, .05, .02, 0]) { const c = t ? M.simplify(m.voxel * t) : M; o = c.getMesh(); if (closedAsSTL(o.vertProperties, o.triVerts) || !t) { M = c.decompose().sort((p, q) => q.volume() - p.volume())[0]; o = M.getMesh(); break; } } result = { vert: o.vertProperties, tri: o.triVerts, volume: M.volume() }; const bb = M.boundingBox(), dim = [0, 1, 2].map(k => bb.max[k] - bb.min[k]);
+    log(`${result.tri.length / 3} triangles after simplifying`); $('dims').textContent = dim.map(v => v.toFixed(1)).join(' × ') + ' mm'; $('vol').textContent = (result.volume / 1000).toFixed(1) + ' cm³'; $('used').textContent = cams.length; $('done').hidden = false; viewer($('view'), result.vert, result.tri); bar('Finished', 1); $('done').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  } finally { running = false; $('go').disabled = files.length < 8; }
+}
+$('files').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); }; $('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); addFiles(e.dataTransfer.files); };
+$('clear').onclick = () => { files = []; addFiles([]); };
+$('go').onclick = guard(async () => { try { await run(); } catch (e) { bar('Stopped', 0); throw e; } });
+$('mat').onclick = guard(() => save('marker-mat-A4.pdf', matPDF(), 'application/pdf'));
+$('stl').onclick = guard(() => save('scan.stl', stl(result.vert, result.tri), 'model/stl'));
+for (const id of ['mw', 'mh', 'detail', 'maxh']) { try { const v = localStorage.getItem('scan-' + id); if (v) $(id).value = v; } catch { } $(id).addEventListener('change', () => { try { localStorage.setItem('scan-' + id, $(id).value); } catch { } }); }
+addFiles([]); self.scanReady = true;

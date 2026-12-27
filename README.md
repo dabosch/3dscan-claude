@@ -1,1 +1,40 @@
-# 3dscan-claude
+# 3D scan from phone photos
+
+Turns photos of an object on a printed marker mat into a closed 3D mesh in real millimetres, ready for OpenSCAD. Everything runs in the browser. The photos are not uploaded, and no NVIDIA card is needed.
+
+## Use it
+
+1. **Print the mat**: [mat/marker-mat-A4.pdf](mat/marker-mat-A4.pdf), A4, at 100%. Measure the bottom scale (18 cm) and the left scale (26 cm) with a ruler. If they are off, enter the measured lengths on the page. Glue the sheet to something flat.
+2. **Take the photos** with the main 1× camera. The object stands in the middle of the mat and stays fixed to it. You can walk around it or turn the mat.
+   - about 16 photos in a circle from about 30° above the table
+   - about 16 from about 50°
+   - 3 or 4 from almost straight above
+3. **Open the page**, add the photos, press *Build the 3D model*, and save the STL.
+4. **In OpenSCAD**: `import("scan.stl");` The mat surface is z = 0 and the mat centre is the origin.
+
+Run it locally from this folder, then open http://localhost:8000:
+
+```sh
+python3 -m http.server 8000
+```
+
+A web server is needed because browsers don't load the page's modules from `file://`. The browser must support WebGL2.
+
+## What scans well
+
+Matte objects with visible grain, print or texture scan best. Plain surfaces give a rougher result, and patterned tape or chalk dust helps. Shiny and transparent objects don't work. Deep holes, the underside, and anything no camera sees are filled in.
+
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `index.html`, `src/app.js` | The page |
+| `src/mat.js`, `src/markers.js` | Mat geometry and the PDF |
+| `src/detect.js` | Finds the mat in a photo (OpenCV, WebAssembly) |
+| `src/solve.js` | Camera positions and lens calibration |
+| `src/gpu.js` | Mat removal, depth and fusion on the graphics chip (WebGL2) |
+| `src/mesh.js` | Closed mesh and STL |
+| `vendor/` | OpenCV.js 5.0.0-release.1 and Manifold 4.0.0, both Apache 2.0 |
+| `tests/` | Simulated photos, page test, accuracy check |
+
+See [docs/how-it-works.md](docs/how-it-works.md) for the method, measured accuracy and limits.
