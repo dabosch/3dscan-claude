@@ -15,7 +15,7 @@ Turns photos of an object on a printed marker mat into a closed 3D mesh in real 
 
    *For the underside*, press *Turn the object for the underside*, lay the object on its side or upside down, and photograph it all around again. The page joins the positions by itself.
 
-   Then press *Build the 3D model* and save the STL. *Save photos (zip)* keeps the photos, positions and mat measurements in one file, and *Choose photos or zip* loads it again. After a run, *Save debug images (zip)* has the processed images.
+   Then press *Build the 3D model* and save the STL. *Save photos (zip)* keeps the photos, positions and mat measurements in one file, and *Choose photos or zip* loads it again. On a phone, a large scan is saved in parts of about 20 MB. Select all parts when you load them. After a run, *Save debug images (zip)* has the processed images.
 4. **In OpenSCAD**: `import("scan.stl");` The mat surface of position 1 is z = 0 and the mat centre is the origin.
 
 Run it locally from this folder, then open http://localhost:8000:
@@ -24,7 +24,7 @@ Run it locally from this folder, then open http://localhost:8000:
 python3 -m http.server 8000
 ```
 
-A web server is needed because browsers don't load the page's modules from `file://`. The browser must support WebGL2. The live camera needs `https://` or `localhost`. It works in Chrome, but not inside the Claude app, which doesn't give pages the camera.
+A web server is needed because browsers don't load the page's modules from `file://`. The browser must support WebGL2. DuckDuckGo on Android works, but it replaces the names of saved files with random ones. Chrome keeps them. The live camera needs `https://` or `localhost`. It works in Chrome, but not inside the Claude app, which doesn't give pages the camera.
 
 ## What scans well
 

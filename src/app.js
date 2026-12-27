@@ -40,13 +40,14 @@ function addFiles(list, side = sides[cur]) {
   const seen = new Set(side.files.map(f => f.name + f.size)); for (const f of list) if (/^image\//.test(f.type) && !seen.has(f.name + f.size)) { seen.add(f.name + f.size); side.files.push(f); }
   show(); const n = side.files.length; note(n && n < 8 ? 'At least 8 photos are needed for each position. 30 to 50 work best.' : '');
 }
+const sets = new Map(); // zip parts of one scan belong to the same positions
 async function addAny(list) { // photos, or a zip saved by this page
   const zips = []; for (const f of list) if (!/^image\//.test(f.type) && new TextDecoder().decode(await f.slice(0, 4).arrayBuffer()) === 'PK\x03\x04') zips.push(f); // by content: some phones drop the file name
   addFiles([...list].filter(f => !zips.includes(f)));
   for (const z of zips) {
     const e = await unzip(z), info = e.find(x => /(^|\/)scan\.json$/.test(x.name)), pics = e.filter(x => /\.(jpe?g|png|webp)$/i.test(x.name)); if (!pics.length) throw new Error(z.name + ' holds no photos.');
-    const meta = info ? JSON.parse(await info.blob.text()) : {}, start = total() ? sides.length : 0; if (!start) sides = [];
-    for (const x of pics) { const m = /position-(\d+)\//.exec(x.name), k = start + (m ? +m[1] - 1 : 0); if (k > 20) continue; while (sides.length <= k) sides.push({ files: [], slots: [] }); const name = x.name.split('/').pop(); sides[k].files.push(new File([x.blob], name, { type: /png$/i.test(name) ? 'image/png' : /webp$/i.test(name) ? 'image/webp' : 'image/jpeg' })); const sl = meta.slots?.[(m ? m[0] : '') + name]; if (sl) sides[k].slots.push(sl); }
+    const meta = info ? JSON.parse(await info.blob.text()) : {}, start = sets.get(meta.set) ?? (total() ? sides.length : 0); if (!total()) sides = []; if (meta.set) sets.set(meta.set, start);
+    for (const x of pics) { const m = /position-(\d+)\//.exec(x.name), k = start + (m ? +m[1] - 1 : 0); if (k > 20) continue; while (sides.length <= k) sides.push({ files: [], slots: [] }); const name = x.name.split('/').pop(); if (sides[k].files.some(f => f.name === name && f.size === x.blob.size)) continue; sides[k].files.push(new File([x.blob], name, { type: /png$/i.test(name) ? 'image/png' : /webp$/i.test(name) ? 'image/webp' : 'image/jpeg' })); const sl = meta.slots?.[(m ? m[0] : '') + name]; if (sl) sides[k].slots.push(sl); }
     for (const id of ['mw', 'mh', 'maxh']) if (meta[id] > 0) { $(id).value = meta[id]; $(id).dispatchEvent(new Event('change')); } cur = Math.min(start, sides.length - 1); show(); note('');
   }
 }
@@ -94,14 +95,23 @@ async function run() {
 $('files').onchange = async e => { const l = [...e.target.files]; e.target.value = ''; await guard(() => addAny(l))(); };
 $('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); }; $('drop').ondragleave = () => $('drop').classList.remove('over');
 $('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); const l = [...e.dataTransfer.files]; guard(() => addAny(l))(); };
-$('clear').onclick = () => { sides = [{ files: [], slots: [] }]; cur = 0; wipe(); show(); note(''); };
+$('clear').onclick = () => { sets.clear(); $('photoparts').replaceChildren(); sides = [{ files: [], slots: [] }]; cur = 0; wipe(); show(); note(''); };
 $('turn').onclick = () => { sides.push({ files: [], slots: [] }); cur = sides.length - 1; show(); $('turned').scrollIntoView({ block: 'center' }); };
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+// Some phone browsers (DuckDuckGo) turn a saved file into one long text first and run out of memory on large files. So phones save large zips in parts.
+const PART = 2e7;
+async function saveZip(stem, entries, box, common) { // common: entry that goes into every part
+  const name = `${stem}-${stamp()}`, size = e => e.data.size ?? e.data.byteLength ?? e.data.length, groups = [[]], add = common ? [common] : []; let sum = 0; box.replaceChildren();
+  if (/Android|iPhone|iPad/.test(navigator.userAgent)) for (const e of entries) { if (sum && sum + size(e) > PART) { groups.push([]); sum = 0; } groups[groups.length - 1].push(e); sum += size(e); } else groups[0] = entries;
+  if (groups.length < 2) return save(name + '.zip', await zip([...entries, ...add]), 'application/zip');
+  const t = document.createElement('p'); t.textContent = `This is too large for one file on a phone, so it comes in ${groups.length} parts. Save them one after the other, and wait until each one has finished.`; box.append(t);
+  groups.forEach((g, i) => { const b = document.createElement('button'), label = `part ${i + 1} of ${groups.length}`; b.textContent = 'Save ' + label; b.onclick = guard(async () => { b.disabled = true; try { await save(`${name}-part${i + 1}.zip`, await zip([...g, ...add]), 'application/zip'); b.textContent = `Save ${label} again`; } finally { b.disabled = false; } }); box.append(b); }); box.scrollIntoView({ block: 'nearest' });
+}
 $('savezip').onclick = guard(async () => {
-  const e = [], slots = {}; for (const [k, p] of sides.entries()) { const used = new Set(); for (const f of p.files) { let n = f.name.replace(/[^\w.-]+/g, '_'); while (used.has(n)) n = '_' + n; used.add(n); n = `position-${k + 1}/${n}`; e.push({ name: n, data: f }); if (f.slot) slots[n] = f.slot; } }
-  e.push({ name: 'scan.json', data: JSON.stringify({ mw: +$('mw').value, mh: +$('mh').value, maxh: +$('maxh').value, slots }) }); await save(`scan-photos-${stamp()}.zip`, await zip(e), 'application/zip');
+  const e = [], slots = {}, set = Math.random().toString(36).slice(2); for (const [k, p] of sides.entries()) { const used = new Set(); for (const f of p.files) { let n = f.name.replace(/[^\w.-]+/g, '_'); while (used.has(n)) n = '_' + n; used.add(n); n = `position-${k + 1}/${n}`; e.push({ name: n, data: f }); if (f.slot) slots[n] = f.slot; } }
+  await saveZip('scan-photos', e, $('photoparts'), { name: 'scan.json', data: JSON.stringify({ set, mw: +$('mw').value, mh: +$('mh').value, maxh: +$('maxh').value, slots }) });
 });
-$('savedebug').onclick = guard(async () => save(`scan-debug-${stamp()}.zip`, await zip([...debug, { name: 'log.txt', data: [$('log').textContent, $('warn').innerText, $('msg').textContent, $('tips').innerText].join('\n') }, ...(result && !$('done').hidden ? [{ name: 'scan.stl', data: stl(result.vert, result.tri) }] : [])]), 'application/zip'));
+$('savedebug').onclick = guard(async () => saveZip('scan-debug', [...debug, { name: 'log.txt', data: [$('log').textContent, $('warn').innerText, $('msg').textContent, $('tips').innerText].join('\n') }, ...(result && !$('done').hidden ? [{ name: 'scan.stl', data: stl(result.vert, result.tri) }] : [])], $('debugparts')));
 $('one').onchange = $('files').onchange;
 $('shoot').onclick = async () => {
   note('');

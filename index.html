@@ -39,7 +39,7 @@ code{background:#ffffff1c;padding:2px 6px;border-radius:3px;overflow-wrap:anywhe
 @media(orientation:landscape) and (max-height:560px){#cam{grid-template:minmax(0,1fr)/minmax(0,1fr) 260px}#camHud{align-content:center;grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){header .in,.cols{grid-template-columns:minmax(0,1fr)}header svg{max-width:340px}}
 @media(max-width:420px){.grid{grid-template-columns:minmax(0,1fr)}}
-</style></head><body data-link="https://dabosch.github.io/3dscan-claude/">
+.row p{flex:1 1 100%;margin:0}.row:empty{display:none}</style></head><body data-link="https://dabosch.github.io/3dscan-claude/">
 <header class="band"><div class="in"><div><h1>Photo scanner</h1>
 <p>Photograph an object on the marker mat. This page works out its shape and true size, and gives you an STL for OpenSCAD. The photos stay on this device.</p>
 <button id="mat">Save the A4 mat (PDF)</button></div>
@@ -53,7 +53,7 @@ code{background:#ffffff1c;padding:2px 6px;border-radius:3px;overflow-wrap:anywhe
 <li>Use soft, even light. Shiny, transparent or completely plain surfaces scan badly. Bits of patterned tape or a dusting of chalk help.</li></ul></div>
 <div><h2>Get the photos in</h2><p>The camera view shows which angles are missing and takes each photo when you hold still.</p><div id="tabs" role="group" aria-label="Object positions" hidden></div><p id="turned" hidden>Turn the object, put it back in the middle of the mat, and photograph it all around again. The scans are joined by their shape and surface pattern, so most sides should be visible in both positions.</p><p><button id="shoot" class="main">Use the camera</button></p>
 <div id="nocam" role="alert" hidden><p><strong>The camera isn't available here.</strong> If you just allowed it, press the button again. The Claude app doesn't give pages the camera, so open this page in Chrome: copy the link and paste it into Chrome's address bar.</p><p><button id="copy">Copy link</button> <input id="one" class="hid" type="file" accept="image/*" capture="environment"><label class="pick" for="one">Take photos one by one</label></p><p id="link"></p></div>
-<div id="drop"><input id="files" class="hid" type="file" accept="image/jpeg,image/png,image/webp,.zip,application/zip,.bin,application/octet-stream" multiple><label class="pick" for="files">Choose photos or zip</label><span id="count" aria-live="polite">No photos yet</span></div><p class="row"><button id="turn" hidden>Turn the object for the underside</button><button id="savezip" hidden>Save photos (zip)</button><button id="clear" hidden>Remove all</button></p></div>
+<div id="drop"><input id="files" class="hid" type="file" accept="image/jpeg,image/png,image/webp,.zip,application/zip,.bin,application/octet-stream" multiple><label class="pick" for="files">Choose photos or zip</label><span id="count" aria-live="polite">No photos yet</span></div><p class="row"><button id="turn" hidden>Turn the object for the underside</button><button id="savezip" hidden>Save photos (zip)</button><button id="clear" hidden>Remove all</button></p><div id="photoparts" class="row"></div></div>
 </div></section>
 <section class="band" style="padding-top:0"><div class="in"><h2>Set the scale</h2><div class="grid">
 <label class="f" for="mw">Bottom scale, 0 to 18 cm<span>Measured on your print, in mm</span><input id="mw" type="number" step="0.1" value="180" inputmode="decimal"></label>
@@ -61,7 +61,7 @@ code{background:#ffffff1c;padding:2px 6px;border-radius:3px;overflow-wrap:anywhe
 <label class="f" for="detail">Detail<span>Higher needs a stronger graphics chip</span><select id="detail"><option value="512,150">Quick</option><option value="768,220" selected>Normal</option><option value="1024,300">Fine</option></select></label>
 <label class="f" for="maxh">Tallest the object could be<span>In mm</span><input id="maxh" type="number" value="180" inputmode="numeric"></label></div>
 <p><label><input id="dbg" type="checkbox" checked> Keep processed images for debugging <span class="soft">Takes a little longer</span></label></p><button id="go" class="main" disabled>Build the 3D model</button><p id="msg" role="alert"></p></div></section>
-<section class="band" id="work" style="padding-top:0" hidden><div class="in cols"><div><h2 id="step" aria-live="polite">Starting</h2><progress id="bar" max="1" value="0"></progress><div id="warn" role="alert"></div><div id="log"></div><p class="row"><button id="savedebug" hidden>Save debug images (zip)</button></p></div>
+<section class="band" id="work" style="padding-top:0" hidden><div class="in cols"><div><h2 id="step" aria-live="polite">Starting</h2><progress id="bar" max="1" value="0"></progress><div id="warn" role="alert"></div><div id="log"></div><p class="row"><button id="savedebug" hidden>Save debug images (zip)</button></p><div id="debugparts" class="row"></div></div>
 <div id="views" hidden><h2>Where the photos were taken</h2><div id="domes"></div><ul id="tips"></ul></div></div></section>
 <section class="band" id="done" hidden><div class="in"><h2>Your scan</h2><canvas id="view" tabindex="0" aria-label="3D model, drag to turn"></canvas>
 <dl><div><dt>Size</dt><dd id="dims"></dd></div><div><dt>Volume</dt><dd id="vol"></dd></div><div><dt>Photos used</dt><dd id="used"></dd></div></dl>
