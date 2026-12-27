@@ -1,9 +1,9 @@
 # How it works
 
 1. **Mat detection.** Each photo is searched for the mat's coded squares. The mat is a ChArUco board: 9 × 13 squares of 20 mm, 15 mm markers, dictionary `DICT_5X5_100`, 180 × 260 mm in total. Changing this layout makes printed mats unusable.
-2. **Cameras.** The corner positions are known in millimetres, so they give the camera position of each photo directly, along with focal length and lens distortion. All photos are solved together. Photos that don't fit are dropped and listed. This also sets the scale, corrected by the two measured lengths.
+2. **Cameras.** The corner positions are known in millimetres, so they give the camera position of each photo directly, along with focal length and lens distortion. All photos are solved together. Paper is never quite flat, so the height of every mat corner is worked out too. Photos that don't fit are dropped and listed. This also sets the scale, corrected by the two measured lengths.
 3. **Object and mat separation.** Where a photo looks like the printed pattern, the camera sees past the object. Combining all photos gives a rough outline of the object, even without surface texture.
-4. **Depth.** For each photo, every pixel is matched against up to six neighbouring photos (PatchMatch stereo with tilted patches). Only depths confirmed by at least two other photos are kept.
+4. **Depth.** For each photo, every pixel is matched against up to six neighbouring photos (PatchMatch stereo with tilted patches). Only depths confirmed by at least two other photos are kept. A quick first look finds the box around the object, so the main measurement can zoom in on it. A last pass at half size fills gaps on smooth areas, where a small patch holds too little detail. It is skipped for images under 512 pixels.
 5. **Joining positions.** With two or more positions, each gets a rough scan of its own. The page then tries 1000 orientations, refines the best ones, and picks the one where shape and surface pattern agree. The size is already known from the mat, so only rotation and shift are searched. A position that doesn't fit is left out with a warning.
 6. **Fusion.** The depths of all positions are averaged in a voxel grid. Space that a camera sees through is empty, space that no camera sees counts as solid. The result is therefore always closed.
 7. **Mesh.** The surface is extracted, simplified by about 0.1 voxel, reduced to the largest part, and checked: every edge must have exactly two faces after the STL round trip, because OpenSCAD rejects anything else.
@@ -24,9 +24,9 @@ In the two-position test, the second position was placed within 0.15° and 0.1 m
 
 The largest errors sit in the hole, the inner corners and where the object meets the mat. "Quick" was tested only on the textured object. Without a graphics chip it took 9 minutes, and OpenMVS took about 7 on the same machine.
 
-These numbers come from 36 simulated photos (2000 × 1500 pixels, with noise, blur, shadows, lens distortion and focus variation) of a 69 × 56 × 45 mm test object. **Real photos have not been tested yet**, and will be worse: print errors, a curved mat, motion blur and shiny surfaces all add error.
+These numbers come from 36 simulated photos (2000 × 1500 pixels, with noise, blur, shadows, lens distortion and focus variation) of a 69 × 56 × 45 mm test object. Real photos are worse: print errors, motion blur and shiny surfaces all add error. The first real scan, a 12 cm smooth plastic animal on wavy paper (31 phone photos), gave a clearly recognisable model. There is no exact reference for it, so its accuracy is not known. Thin antlers and the shaded belly were its roughest parts.
 
-The page was tested in Chrome on a machine without a graphics card, using software rendering. Speed and behaviour on a real graphics chip are not measured yet.
+The page was tested in Chrome on a machine without a graphics card, using software rendering. On a Pixel 10 Pro, an earlier version took 23 minutes at the "Fine" setting, 15 of them for fusion. Fusion has since been rewritten to read results back in large sheets, and to cover only the object. The new time on a phone is not measured yet.
 
 ## Debug images
 

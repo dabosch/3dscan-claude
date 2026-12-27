@@ -1,5 +1,5 @@
 // Surface reconstruction in WebGL2: mat segmentation, coarse hull, PatchMatch stereo, volumetric fusion.
-import { MW, MH, PAGE, drawMat } from './mat.js';
+import { MW, MH, SX, SY, SQ, PAGE, drawMat } from './mat.js';
 import { joinCamera } from './register.js';
 const VS = `#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
@@ -7,12 +7,17 @@ const HEAD = `#version 300 es
 precision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DArray;precision highp sampler3D;
 `;
 // Virtual camera of a view: same centre, turned towards the object, no distortion. uR rows = world->camera.
-const FS_WARP = HEAD + `uniform sampler2D uPhoto,uMat;uniform mat3 uR,uRo;uniform vec3 uC;uniform vec4 uKo;uniform vec2 uDist,uSize,uMatScale;uniform float uF,uS,uWin,uRmax;out vec4 o;
+const FS_WARP = HEAD + `#define HMW ${(MW / 2).toFixed(1)}
+#define HMH ${(MH / 2).toFixed(1)}
+#define SQ ${SQ.toFixed(1)}
+#define BN vec2(${SX - 1}.,${SY - 1}.)
+uniform sampler2D uPhoto,uMat,uBump;uniform mat3 uR,uRo;uniform vec3 uC;uniform vec4 uKo;uniform vec2 uDist,uSize,uMatScale;uniform float uF,uS,uWin,uRmax;out vec4 o;
 vec3 ray(vec2 p){return vec3((p-.5*uS)/uF,1.)*uR;}
 float photo(vec2 p){vec3 c=uRo*ray(p);if(c.z<=0.)return -1.;vec2 q=c.xy/c.z;float r=dot(q,q);if(r>uRmax)return -1.;q*=1.+r*(uDist.x+uDist.y*r);
  vec2 uv=(q*uKo.xy+uKo.zw+.5)/uSize;if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return -1.;
  return dot(textureLod(uPhoto,uv,max(0.,log2(uKo.x/uF))).rgb,vec3(.299,.587,.114));}
 float mat(vec2 p,out float ok){vec3 d=ray(p);ok=0.;if(d.z>=-1e-4)return 0.;float t=-uC.z/d.z;vec2 m=(uC.xy+d.xy*t)/uMatScale;
+ for(int i=0;i<2;i++){vec2 b=vec2(m.x+HMW,HMH-m.y)/SQ-.5;t=(textureLod(uBump,b/BN,0.).r-uC.z)/d.z;m=(uC.xy+d.xy*t)/uMatScale;} // the paper is not quite flat
  if(abs(m.x)>${(PAGE[0] / 2 - 1).toFixed(1)}||abs(m.y)>${(PAGE[1] / 2 - 1).toFixed(1)})return 0.;ok=1.;
  vec2 uv=vec2(m.x,-m.y)/vec2(${MW.toFixed(1)},${MH.toFixed(1)})+.5;if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return 1.;
  return textureLod(uMat,uv,max(0.,log2(8.*t/uF))).r;}
@@ -27,8 +32,12 @@ void main(){vec2 p=gl_FragCoord.xy;float g=photo(p),bg=0.,ok;if(g>=0.){float t0=
 const VIEWS = `uniform mat3 uRs[N];uniform vec3 uCs[N];uniform float uFs[N];uniform float uS;
 vec3 proj(int i,vec3 X){vec3 c=uRs[i]*(X-uCs[i]);return vec3(c.xy/c.z*uFs[i]+.5*uS,c.z);}
 `;
-const FS_HULL = n => HEAD + `#define N ${n}\n` + VIEWS + `uniform sampler2DArray uImg;uniform vec3 uO;uniform float uH,uZ;out vec4 o;
-void main(){vec3 X=uO+vec3(gl_FragCoord.xy,uZ+.5)*uH;float seen=0.,bg=0.,on=0.;
+// Several slices of the volume lie side by side in one picture, so the slow read back happens rarely.
+const SLICES = `uniform ivec3 uN3;uniform vec3 uO;uniform float uH;uniform int uZ;
+vec3 voxel(){ivec2 g=ivec2(gl_FragCoord.xy),c=g/uN3.xy;return uO+(vec3(g-c*uN3.xy,uZ+c.y*uN3.z+c.x)+.5)*uH;} // uN3.z: slices per row
+`;
+const FS_HULL = n => HEAD + `#define N ${n}\n` + VIEWS + `${SLICES}uniform sampler2DArray uImg;out vec4 o;
+void main(){vec3 X=voxel();float seen=0.,bg=0.,on=0.;
  for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(0)))||any(greaterThanEqual(p.xy,vec2(uS))))continue;vec4 t=texelFetch(uImg,ivec3(p.xy,i),0);if(t.b<.5)continue;seen++;bg+=t.g;if(t.b>.8)on++;}
  o=vec4(seen/255.,bg/255.,on/255.,1);}`;
 const FS_RANGE = HEAD + `uniform mat3 uR;uniform vec3 uC,uO;uniform float uF,uS,uH;uniform sampler3D uHull;uniform sampler2DArray uImg;uniform int uI;out vec4 o;
@@ -73,12 +82,14 @@ void main(){vec4 t=texelFetch(uDep,ivec3(gl_FragCoord.xy,uRef),0);o=vec4(0,0,0,1
  for(int k=0;k<uN;k++){int i=uIdx[k];vec3 q=proj(i,X);if(any(lessThan(q.xy,vec2(0)))||any(greaterThanEqual(q.xy,vec2(uS))))continue;vec4 e=texelFetch(uDep,ivec3(q.xy,i),0);if(e.g<=0.)continue;
   vec3 b=proj(uRef,back(i,floor(q.xy)+.5,e.r+uD0[i]));if(abs(b.z-d)<2.*d/uFs[uRef]&&distance(b.xy,gl_FragCoord.xy)<1.7){n++;s+=b.z;}}
  if(n>=3.)o=vec4(s/n-uD0[uRef],t.g*min(n-2.,3.),0,1);}`;
-const FS_FUSE = n => HEAD + `#define N ${n}\n` + VIEWS + `uniform sampler2DArray uImg,uDep;uniform float uD0[N];uniform vec3 uO;uniform float uH,uZ,uT;layout(location=0) out vec4 o;layout(location=1) out vec4 oG;
-void main(){vec3 X=uO+vec3(gl_FragCoord.xy,uZ+.5)*uH;float s=0.,w=0.,fr=0.,bg=0.,seen=0.,g=0.,gw=0.;
+const FS_FUSE = n => HEAD + `#define N ${n}\n` + VIEWS + `${SLICES}uniform sampler2DArray uImg,uDep;uniform float uD0[N],uT;layout(location=0) out vec4 o;layout(location=1) out vec4 oG;
+void main(){vec3 X=voxel();float s=0.,w=0.,fr=0.,bg=0.,seen=0.,g=0.,gw=0.;
  for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(1)))||any(greaterThanEqual(p.xy,vec2(uS-1.))))continue;ivec3 q=ivec3(p.xy,i);vec4 im=texelFetch(uImg,q,0);if(im.b<.5)continue;seen++;if(im.g>.5)bg++;
   vec4 d=texelFetch(uDep,q,0);if(d.g<=0.)continue;float e=d.r+uD0[i]-p.z;if(e>uT)fr+=d.g;else if(e>-uT){s+=d.g*e/uT;w+=d.g;float k=d.g*max(0.,1.-abs(e)/uH);g+=k*im.r;gw+=k;}}
  o=vec4(s,w,fr,bg+128.*min(seen,3.));oG=vec4(g,gw,0,1);}`;
 
+// Browsers slow timers down to one per second in a hidden tab, but not messages.
+const pause = () => new Promise(r => { if (!document.hidden) return setTimeout(r, 2); const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const T3 = R => [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]]; // row major <-> column major
 export class Recon {
@@ -111,7 +122,7 @@ export class Recon {
       const a = u[k]; if (!a) continue;
       switch (a.type) {
         case gl.FLOAT: gl.uniform1fv(a.loc, [].concat(v)); break; case gl.INT: gl.uniform1iv(a.loc, [].concat(v)); break;
-        case gl.FLOAT_VEC2: gl.uniform2fv(a.loc, v); break; case gl.FLOAT_VEC3: gl.uniform3fv(a.loc, v); break; case gl.FLOAT_VEC4: gl.uniform4fv(a.loc, v); break; case gl.FLOAT_MAT3: gl.uniformMatrix3fv(a.loc, false, v); break;
+        case gl.INT_VEC3: gl.uniform3iv(a.loc, v); break; case gl.FLOAT_VEC2: gl.uniform2fv(a.loc, v); break; case gl.FLOAT_VEC3: gl.uniform3fv(a.loc, v); break; case gl.FLOAT_VEC4: gl.uniform4fv(a.loc, v); break; case gl.FLOAT_MAT3: gl.uniformMatrix3fv(a.loc, false, v); break;
         default: gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(a.type === gl.SAMPLER_3D ? gl.TEXTURE_3D : a.type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, v); gl.uniform1i(a.loc, unit++);
       }
     }
@@ -129,7 +140,7 @@ export class Recon {
   }
   async sync() {
     const gl = this.gl, s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
-    for (;;) { const r = gl.clientWaitSync(s, 0, 0); if (r === gl.WAIT_FAILED || gl.isContextLost()) throw new Error('The graphics driver reset. Try a lower detail setting.'); if (r !== gl.TIMEOUT_EXPIRED) break; await new Promise(r => setTimeout(r, 2)); }
+    for (;;) { const r = gl.clientWaitSync(s, 0, 0); if (r === gl.WAIT_FAILED || gl.isContextLost()) throw new Error('The graphics driver reset. Try a lower detail setting.'); if (r !== gl.TIMEOUT_EXPIRED) break; await pause(); }
     gl.deleteSync(s);
   }
   aim(cams, target, radius, S) { // virtual cameras looking at a sphere
@@ -140,22 +151,24 @@ export class Recon {
     });
   }
   async warp(cams, vc, S, getPhoto, matScale, tick) {
-    const gl = this.gl, img = this.arr(gl.RGBA8, S, cams.length, gl.LINEAR);
+    const gl = this.gl, img = this.arr(gl.RGBA8, S, cams.length, gl.LINEAR), bump = this.make(gl.TEXTURE_2D, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, SX - 1, SY - 1, 0, gl.RED, gl.FLOAT, new Float32Array(cams[0].bump ?? (SX - 1) * (SY - 1)));
     for (let i = 0; i < cams.length; i++) {
       const c = cams[i], v = vc[i], b = await getPhoto(c.view), ph = this.make(gl.TEXTURE_2D, gl.LINEAR_MIPMAP_LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, b); gl.generateMipmap(gl.TEXTURE_2D); b.close?.();
-      this.use(FS_WARP, { uPhoto: ph, uMat: this.mat, uR: T3(v.R), uRo: T3(c.R), uC: v.C, uKo: [c.f, c.f, c.cx, c.cy], uDist: [c.k1, c.k2], uSize: [c.w, c.h], uMatScale: matScale, uRmax: (Math.hypot(c.w, c.h) / 2 / c.f) ** 2 * 1.3, uF: v.f, uS: S, uWin: Math.max(1, 5 / 4 * v.f / v.D) });
+      this.use(FS_WARP, { uPhoto: ph, uMat: this.mat, uBump: bump, uR: T3(v.R), uRo: T3(c.R), uC: v.C, uKo: [c.f, c.f, c.cx, c.cy], uDist: [c.k1, c.k2], uSize: [c.w, c.h], uMatScale: matScale, uRmax: (Math.hypot(c.w, c.h) / 2 / c.f) ** 2 * 1.3, uF: v.f, uS: S, uWin: Math.max(1, 5 / 4 * v.f / v.D) });
       this.target(S, S, [img, i]); await this.draw(S, S, 256); this.free(ph); tick?.(i + 1, cams.length);
     }
-    return img;
+    this.free(bump); return img;
   }
   viewU(vc, S) { return { uRs: vc.flatMap(v => T3(v.R)), uCs: vc.flatMap(v => v.C), uFs: vc.map(v => v.f), uS: S, uD0: vc.map(v => v.D) }; }
+  sheet(n) { const cols = Math.max(1, Math.floor(1024 / n[0])), rows = Math.max(1, Math.min(Math.floor(1024 / n[1]), Math.ceil(n[2] / cols))); return { cols, per: cols * rows, w: cols * n[0], h: rows * n[1] }; }
   async hull(vc, img, S, O, n, h) { // voxels not ruled out by the visible mat -> Uint8 grid
-    const gl = this.gl, t = this.tex2(gl.RGBA8, n[0], n[1]), out = new Uint8Array(n[0] * n[1] * n[2]), buf = new Uint8Array(n[0] * n[1] * 4), need = Math.max(2, Math.round(vc.length * .06));
-    for (let z = 0; z < n[2]; z++) {
-      this.use(FS_HULL(vc.length), { ...this.viewU(vc, S), uImg: img, uO: O, uH: h, uZ: z }); this.target(n[0], n[1], t); await this.draw(n[0], n[1]);
-      gl.readPixels(0, 0, n[0], n[1], gl.RGBA, gl.UNSIGNED_BYTE, buf);
-      for (let i = 0, o = z * n[0] * n[1]; i < n[0] * n[1]; i++) out[o + i] = buf[4 * i] >= vc.length * .5 && buf[4 * i + 1] < need && buf[4 * i + 2] >= 3 ? 1 : 0;
+    const gl = this.gl, p = this.sheet(n), t = this.tex2(gl.RGBA8, p.w, p.h), out = new Uint8Array(n[0] * n[1] * n[2]), buf = new Uint8Array(p.w * p.h * 4), need = Math.max(2, Math.round(vc.length * .06));
+    for (let z0 = 0; z0 < n[2]; z0 += p.per) {
+      this.use(FS_HULL(vc.length), { ...this.viewU(vc, S), uImg: img, uO: O, uH: h, uZ: z0, uN3: [n[0], n[1], p.cols] }); this.target(p.w, p.h, t); await this.draw(p.w, p.h, 256);
+      gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      for (let z = z0; z < Math.min(n[2], z0 + p.per); z++) for (let y = 0, o = z * n[0] * n[1]; y < n[1]; y++) for (let x = 0, i = 4 * ((Math.floor((z - z0) / p.cols) * n[1] + y) * p.w + (z - z0) % p.cols * n[0]); x < n[0]; x++, i += 4) out[o++] = buf[i] >= vc.length * .5 && buf[i + 1] < need && buf[i + 2] >= 3 ? 1 : 0;
     }
     this.free(t); return out;
   }
@@ -182,29 +195,39 @@ export class Recon {
     for (let i = 0; i < N; i++) { this.use(FS_CHECK(N), { ...this.viewU(vc, S), uDep: dep, uRef: i, uIdx: six(nb[i], j => [j ?? 0]), uN: nb[i].length }); this.target(S, S, [out, i]); await this.draw(S, S); }
     await this.sync(); this.free(dep, vol, rg, ...st, ...co); return out;
   }
-  // sets: [{vc, img, dep, T?}], one per object position; T = {R, t} moves that position into the common frame.
+  points(vc, dep, S) { // every measured pixel as a point on the mat, x y z x y z ...
+    const gl = this.gl, buf = new Float32Array(S * S * 4), out = [];
+    for (const [i, v] of vc.entries()) {
+      this.target(S, S, [dep, i]); gl.readPixels(0, 0, S, S, gl.RGBA, gl.FLOAT, buf); const R = v.R;
+      for (let q = 0; q < S * S; q++) if (buf[4 * q + 1] > 0) { const d = buf[4 * q] + v.D, x = (q % S + .5 - S / 2) / v.f * d, y = (((q / S) | 0) + .5 - S / 2) / v.f * d; out.push(v.C[0] + R[0] * x + R[3] * y + R[6] * d, v.C[1] + R[1] * x + R[4] * y + R[7] * d, v.C[2] + R[2] * x + R[5] * y + R[8] * d); }
+    }
+    return out;
+  }
+  // sets: [{vc, img, dep, T?, S?, extra?}], one per object position; T = {R, t} moves that position into the common frame.
+  // extra marks a coarser measurement of a position, used only to fill gaps in the fine one.
   // Returns the signed field (negative inside), the confidence and, on request, the brightness.
   async fuse(sets, S, O, n, h, trunc, tick, wantGray) {
-    const gl = this.gl, t = this.tex2(gl.RGBA16F, n[0], n[1]), tg = this.tex2(gl.RGBA16F, n[0], n[1]), m = n[0] * n[1], f = new Float32Array(m * n[2]), w = new Float32Array(m * n[2]), gray = wantGray ? new Float32Array(m * n[2]) : null, buf = sets.map(() => new Float32Array(m * 4)), bg = new Float32Array(m * 4), many = sets.length > 1;
-    const views = sets.map(s => this.viewU(s.T ? s.vc.map(v => joinCamera(s.T, v)) : s.vc, S));
-    for (let z = 0; z < n[2]; z++) {
-      const gsum = wantGray ? new Float32Array(m) : null, gwt = wantGray ? new Float32Array(m) : null;
+    const gl = this.gl, p = this.sheet(n), t = this.tex2(gl.RGBA16F, p.w, p.h), tg = wantGray ? this.tex2(gl.RGBA16F, p.w, p.h) : null, m = n[0] * n[1], f = new Float32Array(m * n[2]), w = new Float32Array(m * n[2]), gray = wantGray ? new Float32Array(m * n[2]) : null, buf = sets.map(() => new Float32Array(p.w * p.h * 4)), bg = wantGray ? new Float32Array(p.w * p.h * 4) : null, many = sets.filter(s => !s.extra).length > 1;
+    const views = sets.map(s => this.viewU(s.T ? s.vc.map(v => joinCamera(s.T, v)) : s.vc, s.S ?? S));
+    for (let z0 = 0; z0 < n[2]; z0 += p.per) {
+      const gsum = wantGray ? new Float32Array(p.w * p.h) : null, gwt = wantGray ? new Float32Array(p.w * p.h) : null;
       for (const [k, s] of sets.entries()) {
-        this.use(FS_FUSE(s.vc.length), { ...views[k], uImg: s.img, uDep: s.dep, uO: O, uH: h, uZ: z, uT: trunc }); this.target(n[0], n[1], t, tg); await this.draw(n[0], n[1], 128);
-        gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, n[0], n[1], gl.RGBA, gl.FLOAT, buf[k]); if (wantGray) { gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, n[0], n[1], gl.RGBA, gl.FLOAT, bg); gl.readBuffer(gl.COLOR_ATTACHMENT0); for (let i = 0; i < m; i++) { gsum[i] += bg[4 * i]; gwt[i] += bg[4 * i + 1]; } }
+        this.use(FS_FUSE(s.vc.length), { ...views[k], uImg: s.img, uDep: s.dep, uO: O, uH: h, uZ: z0, uN3: [n[0], n[1], p.cols], uT: trunc }); this.target(p.w, p.h, ...(tg ? [t, tg] : [t])); await this.draw(p.w, p.h, 128);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, buf[k]); if (wantGray && !s.extra) { gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, bg); gl.readBuffer(gl.COLOR_ATTACHMENT0); for (let i = 0; i < gsum.length; i++) { gsum[i] += bg[4 * i]; gwt[i] += bg[4 * i + 1]; } }
       }
-      for (let i = 0, o = z * m; i < m; i++, o++) {
-        let s = 0, ww = 0, fr = 0, b = 0, seen = 0; for (const a of buf) { s += a[4 * i]; ww += a[4 * i + 1]; fr += a[4 * i + 2]; const c = a[4 * i + 3], q = Math.floor(c / 128); seen += q; b += c - 128 * q; }
-        const cf = Math.max(0, b - 1) * .45; fr = Math.max(0, fr - .5) * .5; let v, c;
+      for (let z = z0; z < Math.min(n[2], z0 + p.per); z++) for (let q = 0, o = z * m; q < m; q++, o++) {
+        const x = q % n[0], y = (q / n[0]) | 0, i = (Math.floor((z - z0) / p.cols) * n[1] + y) * p.w + (z - z0) % p.cols * n[0] + x; // place in the sheet
+        let s = 0, ww = 0, fr = 0, b = 0, seen = 0, s2 = 0, w2 = 0; for (let j = 0; j < buf.length; j++) { const a = buf[j]; if (sets[j].extra) { s2 += a[4 * i]; w2 += a[4 * i + 1]; continue; } s += a[4 * i]; ww += a[4 * i + 1]; fr += a[4 * i + 2]; const c = a[4 * i + 3], q = Math.floor(c / 128); seen += q; b += c - 128 * q; }
+        const cf = Math.max(0, b - 1) * .45; fr = Math.max(0, fr - .5) * .5; let v, c; if (ww < .3 && fr < ww + w2) { s = s2 * .25; ww = w2 * .25; } // only where the fine measurement has nothing
         if (ww < .3) { const empty = seen < 3 || cf + fr > .4; v = empty ? 1 : -1; c = empty ? 1 : .15; }
         else { const p = Math.min(fr, ww * .5), q = Math.min(cf, ww); v = (s + p + q) / (ww + p + q); c = Math.min(ww, 4); }
         if (many || O[2] < 0) { // nothing lies below the mat, in any position
-          const X = [O[0] + (i % n[0] + .5) * h, O[1] + (((i / n[0]) | 0) + .5) * h, O[2] + (z + .5) * h]; for (const { T } of sets) { const zz = T ? T.R[2] * (X[0] - T.t[0]) + T.R[5] * (X[1] - T.t[1]) + T.R[8] * (X[2] - T.t[2]) : X[2], out = Math.min(1, (-zz - (many ? .3 : 0)) / trunc); if (out > v) { v = out; c = Math.max(c, 1); } }
+          const X = [O[0] + (x + .5) * h, O[1] + (y + .5) * h, O[2] + (z + .5) * h]; for (const { T } of sets) { const zz = T ? T.R[2] * (X[0] - T.t[0]) + T.R[5] * (X[1] - T.t[1]) + T.R[8] * (X[2] - T.t[2]) : X[2], out = Math.min(1, (-zz - (many ? .3 : 0)) / trunc); if (out > v) { v = out; c = Math.max(c, 1); } }
         }
         f[o] = v; w[o] = c; if (gray) gray[o] = gwt[i] > .2 ? gsum[i] / gwt[i] : -1; // -1: not measured
-      } tick?.(z + 1, n[2]);
+      } tick?.(Math.min(n[2], z0 + p.per), n[2]);
     }
-    this.free(t, tg); return { f, w, gray };
+    this.free(t, ...(tg ? [tg] : [])); return { f, w, gray };
   }
   async picture(tex, layer, S, paint) { // debug image: paint(pixels of a layer, output bytes)
     const gl = this.gl, depth = paint === 'depth', px = depth ? new Float32Array(S * S * 4) : new Uint8Array(S * S * 4), out = new Uint8ClampedArray(S * S * 4); this.target(S, S, [tex, layer]); gl.readPixels(0, 0, S, S, gl.RGBA, depth ? gl.FLOAT : gl.UNSIGNED_BYTE, px);

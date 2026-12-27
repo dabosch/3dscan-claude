@@ -17,9 +17,9 @@ const claudeSave = self.claude?.use ? self.claude.use('downloads').catch(() => n
 async function save(filename, data, type) {
   if (self.claude?.use) {
     const d = await claudeSave; if (!d) throw new Error('Saving files is not available in this view. Open the page on claude.ai in a browser.');
-    try { await d.save({ filename, data: new Blob([data], { type }) }); } catch (e) { if (e.code !== 'declined') throw e; } return;
+    try { await d.save({ filename, data: new Blob([data], { type }) }); if (/Android/.test(navigator.userAgent)) note(`If the file arrives without a proper name, rename it to ${filename}, or use the scanner at ${document.body.dataset.link} instead.`); } catch (e) { if (e.code !== 'declined') throw e; } return;
   }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 12e4);
 }
 const note = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; if (bad) $('msg').scrollIntoView({ block: 'center' }); };
 const guard = f => async () => { try { await f(); } catch (e) { note(e.message || String(e), true); } };
@@ -59,7 +59,8 @@ function dome(pos, cams, bad) { // camera positions seen from above
   if (bad.length) tips.push(`Not used, too little of the mat visible or sharp: ${bad.join(', ')}.`); $('tips').append(...tips.map(t => { const li = document.createElement('li'); li.textContent = (many ? `Position ${pos + 1}: ` : '') + t; return li; })); $('views').hidden = false;
 }
 async function run() {
-  if (running) return; running = true; $('go').disabled = true; $('work').hidden = false; $('done').hidden = true; $('log').textContent = ''; $('domes').replaceChildren(); $('tips').replaceChildren(); $('warn').replaceChildren(); debug = []; $('savedebug').hidden = true; note('');
+  if (running) return; running = true; let wake; navigator.wakeLock?.request('screen').then(l => { wake = l; if (!running) l.release(); }).catch(() => { }); // a sleeping screen slows the work down a lot
+  $('go').disabled = true; $('work').hidden = false; $('done').hidden = true; $('log').textContent = ''; $('domes').replaceChildren(); $('tips').replaceChildren(); $('warn').replaceChildren(); debug = []; $('savedebug').hidden = true; note('');
   const wantDebug = $('dbg').checked, keepDebug = (name, data) => { debug.push({ name, data }); }, warn = t => { const e = document.createElement('p'); e.textContent = t; $('warn').append(e); };
   try {
     const sx = +$('mw').value / 180, sy = +$('mh').value / 260; if (!(Math.abs(sx - 1) < .15 && Math.abs(sy - 1) < .15)) throw new Error('Check the two scale lengths: they should be close to 180 and 260 mm.');
@@ -79,15 +80,15 @@ async function run() {
     cams = cams.filter(c => { const ok = c.rms < Math.max(4 * med, 2) && c.C[2] > 0; if (!ok) bad[c.view.pass].push(c.view.file.name); return ok; });
     if (wantDebug) keepDebug('cameras.json', JSON.stringify({ matScale: [sx, sy], unused: bad, cameras: cams.map(({ view, ...c }) => ({ photo: view.file.name, position: view.pass + 1, ...c })) }, null, 1));
     for (const k of new Set(cams.map(c => c.view.pass))) { const n = cams.filter(c => c.view.pass === k).length; if (n < 8) { warn(`Position ${k + 1}: only ${n} usable photos, so it was skipped.`); cams = cams.filter(c => c.view.pass !== k); } }
-    if (cams.length < 8) throw new Error('Too few photos fit together. Is the mat flat, and did the object stay still on it?');
-    log(`${cams.length} photos used, mat fits within ${med.toFixed(2)} pixels`); if (med > 1.5) log('That is a loose fit. The mat may be curved.'); for (const k of new Set(cams.map(c => c.view.pass))) dome(k, cams.filter(c => c.view.pass === k), bad[k]);
+    if (cams.length < 8) throw new Error('Too few photos fit together. Did the object stay still on the mat?');
+    log(`${cams.length} photos used, mat fits within ${med.toFixed(2)} pixels`); const b = cams.flatMap(c => c.bump), dev = Math.max(...b) - Math.min(...b); if (dev > 1) log(`The paper is wavy by ${dev.toFixed(1)} mm. The scanner allows for that, but gluing it to a flat board makes the scan better.`); if (med > 1.5) log('That is a loose fit.'); for (const k of new Set(cams.map(c => c.view.pass))) dome(k, cams.filter(c => c.view.pass === k), bad[k]);
     const [S, vox] = $('detail').value.split(',').map(Number), limit = Math.max(20, +$('maxh').value || 180);
     const m = await reconstruct({ cams, getPhoto: v => decode(v.file), matScale: [sx, sy], S, vox, height: limit, canvas: new OffscreenCanvas(1, 1), log, progress: bar, warn, debug: wantDebug ? keepDebug : null });
     bar('Simplifying the mesh', .5); await tick(); const { default: Module } = await import('../vendor/manifold.js'), w = await Module(); w.setup();
     let M = new w.Manifold(new w.Mesh({ numProp: 3, vertProperties: m.vert, triVerts: m.tri })); if (M.status() !== 'NoError') throw new Error('The surface is not closed: ' + M.status()); M = M.decompose().sort((p, q) => q.volume() - p.volume())[0]; 
     let o; for (const t of [.12, .1, .14, .08, .05, .02, 0]) { const c = t ? M.simplify(m.voxel * t) : M; o = c.getMesh(); if (closedAsSTL(o.vertProperties, o.triVerts) || !t) { M = c.decompose().sort((p, q) => q.volume() - p.volume())[0]; o = M.getMesh(); break; } } result = { vert: o.vertProperties, tri: o.triVerts, volume: M.volume() }; const bb = M.boundingBox(), dim = [0, 1, 2].map(k => bb.max[k] - bb.min[k]);
     log(`${result.tri.length / 3} triangles after simplifying`); $('dims').textContent = dim.map(v => v.toFixed(1)).join(' × ') + ' mm'; $('vol').textContent = (result.volume / 1000).toFixed(1) + ' cm³'; $('used').textContent = cams.length; $('zed').hidden = m.positions > 1; $('done').hidden = false; viewer($('view'), result.vert, result.tri); bar('Finished', 1); $('done').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
-  } finally { running = false; show(); $('savedebug').hidden = !debug.length; }
+  } finally { running = false; wake?.release().catch(() => { }); show(); $('savedebug').hidden = !debug.length; }
 }
 $('files').onchange = async e => { const l = [...e.target.files]; e.target.value = ''; await guard(() => addAny(l))(); };
 $('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); }; $('drop').ondragleave = () => $('drop').classList.remove('over');

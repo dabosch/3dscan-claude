@@ -4,12 +4,12 @@ Turns photos of an object on a printed marker mat into a closed 3D mesh in real 
 
 ## Use it
 
-1. **Print the mat**: [mat/marker-mat-A4.pdf](mat/marker-mat-A4.pdf), A4, at 100%. Measure the bottom scale (18 cm) and the left scale (26 cm) with a ruler. If they are off, enter the measured lengths on the page. Glue the sheet to something flat.
+1. **Print the mat**: [mat/marker-mat-A4.pdf](mat/marker-mat-A4.pdf), A4, at 100%. Measure the bottom scale (18 cm) and the left scale (26 cm) with a ruler. If they are off, enter the measured lengths on the page. Glue the sheet to something flat. A slightly wavy sheet works, a flat one works better.
 2. **Take the photos** with the main 1× camera. The object stands in the middle of the mat and stays fixed to it. You can walk around it or turn the mat.
    - about 16 photos in a circle from about 30° above the table
    - about 16 from about 50°
    - 3 or 4 from almost straight above
-3. **Open the page** and get the photos in, one of two ways:
+3. **Open the page**, https://dabosch.github.io/3dscan-claude/, and get the photos in, one of two ways:
    - *Use the camera*: the live view finds the mat, shows which of the 31 angles are missing, and takes each photo when you hold still. Nothing ends up in your gallery. The photos are kept in the browser until you press *Remove all*, so a reload doesn't lose them.
    - *Choose photos*: pick photos you already took.
 
