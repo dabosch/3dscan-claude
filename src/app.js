@@ -41,7 +41,8 @@ function addFiles(list, side = sides[cur]) {
   show(); const n = side.files.length; note(n && n < 8 ? 'At least 8 photos are needed for each position. 30 to 50 work best.' : '');
 }
 async function addAny(list) { // photos, or a zip saved by this page
-  const zips = [...list].filter(f => /\.zip$/i.test(f.name) || /zip/.test(f.type)); addFiles([...list].filter(f => !zips.includes(f)));
+  const zips = []; for (const f of list) if (!/^image\//.test(f.type) && new TextDecoder().decode(await f.slice(0, 4).arrayBuffer()) === 'PK\x03\x04') zips.push(f); // by content: some phones drop the file name
+  addFiles([...list].filter(f => !zips.includes(f)));
   for (const z of zips) {
     const e = await unzip(z), info = e.find(x => /(^|\/)scan\.json$/.test(x.name)), pics = e.filter(x => /\.(jpe?g|png|webp)$/i.test(x.name)); if (!pics.length) throw new Error(z.name + ' holds no photos.');
     const meta = info ? JSON.parse(await info.blob.text()) : {}, start = total() ? sides.length : 0; if (!start) sides = [];
