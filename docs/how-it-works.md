@@ -4,8 +4,9 @@
 2. **Cameras.** The corner positions are known in millimetres, so they give the camera position of each photo directly, along with focal length and lens distortion. All photos are solved together. Photos that don't fit are dropped and listed. This also sets the scale, corrected by the two measured lengths.
 3. **Object and mat separation.** Where a photo looks like the printed pattern, the camera sees past the object. Combining all photos gives a rough outline of the object, even without surface texture.
 4. **Depth.** For each photo, every pixel is matched against up to six neighbouring photos (PatchMatch stereo with tilted patches). Only depths confirmed by at least two other photos are kept.
-5. **Fusion.** All depths are averaged in a voxel grid. Space that a camera sees through is empty, space that no camera sees counts as solid. The result is therefore always closed.
-6. **Mesh.** The surface is extracted, simplified by about 0.1 voxel, reduced to the largest part, and checked: every edge must have exactly two faces after the STL round trip, because OpenSCAD rejects anything else.
+5. **Joining positions.** With two or more positions, each gets a rough scan of its own. The page then tries 1000 orientations, refines the best ones, and picks the one where shape and surface pattern agree. The size is already known from the mat, so only rotation and shift are searched. A position that doesn't fit is left out with a warning.
+6. **Fusion.** The depths of all positions are averaged in a voxel grid. Space that a camera sees through is empty, space that no camera sees counts as solid. The result is therefore always closed.
+7. **Mesh.** The surface is extracted, simplified by about 0.1 voxel, reduced to the largest part, and checked: every edge must have exactly two faces after the STL round trip, because OpenSCAD rejects anything else.
 
 ## Measured accuracy
 
@@ -16,7 +17,10 @@ Distance from the scanned surface to the true shape:
 | This page, textured object, "Quick" setting (512 px) | 0.02 mm | 0.15 mm |
 | This page, textured object, images 256 px | 0.08 mm | 0.6 mm |
 | This page, plain grey object, images 256 px | 0.6 mm | 2.0 mm |
+| This page, two joined positions, 18 photos each, images 256 px | 0.09 mm | 0.8 mm |
 | OpenMVS 2.4.0 (native), textured object, images 1000 px, same camera positions | 0.02 mm | 0.2 mm |
+
+In the two-position test, the second position was placed within 0.15° and 0.1 mm of the truth, and a 6 mm deep pocket in the underside came out 5 to 6 mm deep.
 
 The largest errors sit in the hole, the inner corners and where the object meets the mat. "Quick" was tested only on the textured object. Without a graphics chip it took 9 minutes, and OpenMVS took about 7 on the same machine.
 
@@ -24,10 +28,20 @@ These numbers come from 36 simulated photos (2000 × 1500 pixels, with noise, bl
 
 The page was tested in Chrome on a machine without a graphics card, using software rendering. Speed and behaviour on a real graphics chip are not measured yet.
 
+## Debug images
+
+The debug zip holds one image per photo and step:
+
+- `1-corners-found`: the photo with the detected mat corners in pink
+- `2-mat-found-red`: the whole mat, with everything recognised as mat in red. The object should stay grey.
+- `3-object-close-up`: the same for the close-up used to measure depth
+- `4-depth`: measured depth as colour. Black means no reliable depth.
+- `cameras.json`, `log.txt` and, if it got that far, `scan.stl`
+
 ## Known limits
 
 - The object must fit on the mat with a good part of the pattern still visible around it.
-- One pass only: the underside is closed flat at the mat. Turning the object over and joining two scans is not supported.
+- Two positions can only be joined if they share enough visible surface. A very symmetric object without surface pattern can be joined the wrong way round. The page warns when several orientations fit almost equally well.
 - The narrow 12 mm hole through the test object was mostly filled in, by this tool and by OpenMVS alike.
 - The number of photos used is limited by the graphics chip. If there are too many, the page uses an even selection and says so.
 

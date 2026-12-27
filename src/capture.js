@@ -27,7 +27,7 @@ function sharp(g, w, h, pts) { // median edge steepness at the mat corners, 1 = 
   }
   return v.sort((a, b) => a - b)[v.length >> 1] || 0;
 }
-export async function capture(onDone, have = []) { // have: places already photographed, as 'ring/place'
+export async function capture(onDone, have = [], pass = 0) { // have: places already photographed, as 'ring/place'
   // rejects if the camera cannot be opened
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('No camera access'), { name: 'NotAllowedError' });
   const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
@@ -58,7 +58,7 @@ export async function capture(onDone, have = []) { // have: places already photo
       if (d.ids.length < 12 || !at || at.ring < 0) { say('The mat was not clear in that photo. Try again'); retryAt = performance.now() + 900; return; }
       if (q < .1) { say('Blurred. Hold still'); retryAt = performance.now() + 900; return; }
       if (!manual && taken.has(id(at))) { retryAt = performance.now() + 400; return; }
-      const file = new File([blob], `shot-${String(Date.now()).slice(-8)}.jpg`, { type: blob.type || 'image/jpeg' }), key = await keep(file, { slot: id(at) });
+      const file = new File([blob], `shot-${String(Date.now()).slice(-8)}.jpg`, { type: blob.type || 'image/jpeg' }), key = await keep(file, { slot: id(at), pass }); file.slot = id(at);
       shots.push({ file, key, slot: id(at), fresh: !taken.has(id(at)) }); taken.add(id(at)); $('camUndo').disabled = false; navigator.vibrate?.(40); ring(); if (taken.size === TOTAL) say('All angles done');
     } catch (e) { say('That photo failed: ' + (e.message || e)); retryAt = performance.now() + 1500; } finally { busy = false; prev = null; stillFor = 0; }
   }

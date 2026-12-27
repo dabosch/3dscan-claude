@@ -1,5 +1,7 @@
 # Renders 36 simulated phone photos of an object with known dimensions on the marker mat, plus truth.stl and gt.json.
-# Usage: make_test_photos.py OUTDIR textured|plain SHARD SHARDS   (run all shards, e.g. 0 4 .. 3 4, in parallel)
+# Usage: make_test_photos.py OUTDIR textured|plain SHARD SHARDS [side]
+# With 'side' the object lies on its side, to scan the underside. It has a pocket underneath in both positions when POCKET=1 is set.
+#  (run all shards, e.g. 0 4 .. 3 4, in parallel)
 # Needs: numpy opencv-contrib-python-headless open3d trimesh manifold3d
 import numpy as np, cv2, open3d as o3d, trimesh, sys, json, os
 out,kind=sys.argv[1:3]; os.makedirs(out,exist_ok=True)
@@ -15,7 +17,12 @@ h=trimesh.creation.cylinder(6,60,sections=96); h.apply_transform(trimesh.transfo
 s=trimesh.creation.icosphere(4,9); s.apply_translation((20,4,30))
 w=trimesh.creation.box((30,60,30)); w.apply_transform(trimesh.transformations.rotation_matrix(np.pi/4,(0,1,0))); w.apply_translation((-38.5,0,34))
 o=trimesh.boolean.union([bx,c,s],engine='manifold'); o=trimesh.boolean.difference([o,h,w],engine='manifold')
-R0=trimesh.transformations.rotation_matrix(np.radians(17),(0,0,1)); o.apply_transform(R0); o.apply_translation((4,-6,0)); o.export(out+'/truth.stl')
+side=len(sys.argv)>5 and sys.argv[5]=='side'
+if os.environ.get('POCKET'):
+  q=trimesh.creation.box((22,14,12)); q.apply_translation((-8,4,0)); o=trimesh.boolean.difference([o,q],engine='manifold')
+if side: P=trimesh.transformations.rotation_matrix(np.radians(130),(0,0,1))@trimesh.transformations.translation_matrix((0,22,20))@trimesh.transformations.rotation_matrix(np.pi/2,(1,0,0))
+else: P=np.eye(4)
+R0=trimesh.transformations.rotation_matrix(np.radians(17),(0,0,1)); T0=trimesh.transformations.translation_matrix((4,-6,0))@R0; TP=T0@P; IT=T0@np.linalg.inv(TP); o.apply_transform(TP); print('bounds',o.bounds); o.export(out+'/truth.stl')
 print('truth',o.is_watertight,o.volume,o.extents)
 S=o3d.t.geometry.RaycastingScene(); S.add_triangles(o3d.core.Tensor(o.vertices.astype(np.float32)),o3d.core.Tensor(o.faces.astype(np.uint32)))
 rng=np.random.default_rng(1); G=rng.random((64,64,64)).astype(np.float32)
@@ -45,7 +52,7 @@ for k,(e,a) in enumerate(views):
    tm=-Cf[2]/dw[:,2]; col=np.full(len(t),.35,np.float32); hit=np.isfinite(t)&(t>0); p=Cf+dw*np.where(hit,t,tm)[:,None]
    fl=~hit&(tm>0); mx=(p[:,0]+90)*PX; my=(130-p[:,1])*PX; m=fl&(mx>=0)&(my>=0)&(mx<mat.shape[1]-1)&(my<mat.shape[0]-1); col[m]=mat[my[m].astype(int),mx[m].astype(int)]
    pap=fl&~m&(abs(p[:,0])<105)&(abs(p[:,1])<148.5); col[pap]=.87
-   ph=p[hit]
+   ph=(p[hit]@IT[:3,:3].T+IT[:3,3]).astype(np.float32) # texture sticks to the object
    if kind=='textured': alb=.18+.6*(.35*noise(ph,.5)+.35*noise(ph+9,1.3)+.3*noise(ph+5,2.7))
    else: alb=.52+.03*(noise(ph,1.5)-.5)
    col[hit]=alb
@@ -60,4 +67,4 @@ for k,(e,a) in enumerate(views):
   I=np.concatenate(parts)
   im=I.reshape(H,2,W,2).mean((1,3)); im=cv2.GaussianBlur(im,(0,0),.6)*(1+rng.normal(0,.04)); im=np.clip(im,0,1)**(1/2.2)*255+rng.normal(0,2.2,im.shape)
   c3=np.stack([im*.97,im,im*1.02],-1); cv2.imwrite(f'{out}/{k:03d}.jpg',np.clip(c3,0,255).astype(np.uint8),[1,92])
-if shard==0: json.dump(dict(K=K,poses=poses),open(out+'/gt.json','w'))
+if shard==0: json.dump(dict(K=K,poses=poses,toFirst=IT.tolist()),open(out+'/gt.json','w'))

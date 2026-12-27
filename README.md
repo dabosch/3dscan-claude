@@ -13,8 +13,10 @@ Turns photos of an object on a printed marker mat into a closed 3D mesh in real 
    - *Use the camera*: the live view finds the mat, shows which of the 31 angles are missing, and takes each photo when you hold still. Nothing ends up in your gallery. The photos are kept in the browser until you press *Remove all*, so a reload doesn't lose them.
    - *Choose photos*: pick photos you already took.
 
-   Then press *Build the 3D model* and save the STL.
-4. **In OpenSCAD**: `import("scan.stl");` The mat surface is z = 0 and the mat centre is the origin.
+   *For the underside*, press *Turn the object for the underside*, lay the object on its side or upside down, and photograph it all around again. The page joins the positions by itself.
+
+   Then press *Build the 3D model* and save the STL. *Save photos (zip)* keeps the photos, positions and mat measurements in one file, and *Choose photos or zip* loads it again. After a run, *Save debug images (zip)* has the processed images.
+4. **In OpenSCAD**: `import("scan.stl");` The mat surface of position 1 is z = 0 and the mat centre is the origin.
 
 Run it locally from this folder, then open http://localhost:8000:
 
@@ -26,7 +28,7 @@ A web server is needed because browsers don't load the page's modules from `file
 
 ## What scans well
 
-Matte objects with visible grain, print or texture scan best. Plain surfaces give a rougher result, and patterned tape or chalk dust helps. Shiny and transparent objects don't work. Deep holes, the underside, and anything no camera sees are filled in.
+Matte objects with visible grain, print or texture scan best. Plain surfaces give a rougher result, and patterned tape or chalk dust helps. Shiny and transparent objects don't work. Deep holes and anything no camera sees are filled in. That includes the underside if you scan only one position.
 
 ## Layout
 
@@ -38,7 +40,9 @@ Matte objects with visible grain, print or texture scan best. Plain surfaces giv
 | `src/detect.js` | Finds the mat in a photo (OpenCV, WebAssembly) |
 | `src/solve.js` | Camera positions and lens calibration |
 | `src/gpu.js` | Mat removal, depth and fusion on the graphics chip (WebGL2) |
+| `src/register.js` | Works out how the object was turned between positions |
 | `src/mesh.js` | Closed mesh and STL |
+| `src/zip.js` | Reads and writes zip files |
 | `vendor/` | OpenCV.js 5.0.0-release.1 and Manifold 4.0.0, both Apache 2.0 |
 | `tests/` | Simulated photos, page test, accuracy check |
 

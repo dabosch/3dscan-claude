@@ -26,7 +26,7 @@ label.f{display:block;font-weight:600}label.f span{display:block;font-weight:400
 .bad{color:light-dark(#b3120c,#ff8f85);font-weight:600}#msg:empty{display:none}#msg{margin-top:14px}
 progress{width:100%;height:14px;accent-color:light-dark(#101114,#ffcf24)}
 #log{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;color:var(--soft);margin:12px 0 0}
-#dome{width:100%;max-width:320px}.sheet{fill:var(--hi)}.ray{stroke:var(--line);stroke-width:.6}.cam{fill:var(--ink)}
+#domes{display:flex;flex-wrap:wrap;gap:12px}.dome{flex:1 1 200px;max-width:320px}#tabs,.row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}#tabs[hidden]{display:none}#tabs [aria-pressed=true]{background:var(--ink);color:var(--bg)}#warn p{background:light-dark(#fff3c4,#3b3210);padding:12px 14px;border-radius:4px;margin:12px 0 0}#dbg{width:20px;height:20px;vertical-align:-4px;margin-right:6px;accent-color:light-dark(#101114,#ffcf24)}.soft{color:var(--soft);font-size:14px}.sheet{fill:var(--hi)}.ray{stroke:var(--line);stroke-width:.6}.cam{fill:var(--ink)}
 ul{padding-left:20px;margin:0}li{margin-bottom:6px}
 #done{background:var(--stage);color:#fff}#done button{border-color:#fff}#done button.main{background:var(--hi);color:#101114;border-color:var(--hi)}
 #view{width:100%;height:min(60vh,520px);display:block;touch-action:none;cursor:grab}
@@ -47,25 +47,25 @@ code{background:#ffffff1c;padding:2px 6px;border-radius:3px;overflow-wrap:anywhe
 </div></header>
 <main>
 <section class="band"><div class="in cols"><div><h2>Take the photos</h2><ul>
-<li>Put the object in the middle of the mat. Don't move it on the mat. You can turn the mat itself.</li>
+<li>Put the object in the middle of the mat. Don't move it on the mat while you go around. You can turn the mat itself.</li><li>To get the underside too, turn the object over afterwards and add a second position. Lay it on its side or upside down, whichever is stable.</li>
 <li>Take about 16 photos in a low circle, about 30° above the table, 12 to 16 from about 50°, and 3 from almost straight above.</li>
 <li>Use the main 1× camera, no zoom, no portrait mode. Keep object and most of the mat sharp and in view.</li>
 <li>Use soft, even light. Shiny, transparent or completely plain surfaces scan badly. Bits of patterned tape or a dusting of chalk help.</li></ul></div>
-<div><h2>Get the photos in</h2><p>The camera view shows which angles are missing and takes each photo when you hold still.</p><p><button id="shoot" class="main">Use the camera</button></p>
+<div><h2>Get the photos in</h2><p>The camera view shows which angles are missing and takes each photo when you hold still.</p><div id="tabs" role="group" aria-label="Object positions" hidden></div><p id="turned" hidden>Turn the object, put it back in the middle of the mat, and photograph it all around again. The scans are joined by their shape and surface pattern, so most sides should be visible in both positions.</p><p><button id="shoot" class="main">Use the camera</button></p>
 <div id="nocam" role="alert" hidden><p><strong>The camera isn't available here.</strong> If you just allowed it, press the button again. The Claude app doesn't give pages the camera, so open this page in Chrome: copy the link and paste it into Chrome's address bar.</p><p><button id="copy">Copy link</button> <input id="one" class="hid" type="file" accept="image/*" capture="environment"><label class="pick" for="one">Take photos one by one</label></p><p id="link"></p></div>
-<div id="drop"><input id="files" class="hid" type="file" accept="image/jpeg,image/png,image/webp" multiple><label class="pick" for="files">Choose photos</label><span id="count" aria-live="polite">No photos yet</span><button id="clear" hidden>Remove all</button></div></div>
+<div id="drop"><input id="files" class="hid" type="file" accept="image/jpeg,image/png,image/webp,.zip,application/zip" multiple><label class="pick" for="files">Choose photos or zip</label><span id="count" aria-live="polite">No photos yet</span></div><p class="row"><button id="turn" hidden>Turn the object for the underside</button><button id="savezip" hidden>Save photos (zip)</button><button id="clear" hidden>Remove all</button></p></div>
 </div></section>
 <section class="band" style="padding-top:0"><div class="in"><h2>Set the scale</h2><div class="grid">
 <label class="f" for="mw">Bottom scale, 0 to 18 cm<span>Measured on your print, in mm</span><input id="mw" type="number" step="0.1" value="180" inputmode="decimal"></label>
 <label class="f" for="mh">Left scale, 0 to 26 cm<span>Measured on your print, in mm</span><input id="mh" type="number" step="0.1" value="260" inputmode="decimal"></label>
 <label class="f" for="detail">Detail<span>Higher needs a stronger graphics chip</span><select id="detail"><option value="512,150">Quick</option><option value="768,220" selected>Normal</option><option value="1024,300">Fine</option></select></label>
 <label class="f" for="maxh">Tallest the object could be<span>In mm</span><input id="maxh" type="number" value="180" inputmode="numeric"></label></div>
-<button id="go" class="main" disabled>Build the 3D model</button><p id="msg" role="alert"></p></div></section>
-<section class="band" id="work" style="padding-top:0" hidden><div class="in cols"><div><h2 id="step" aria-live="polite">Starting</h2><progress id="bar" max="1" value="0"></progress><div id="log"></div></div>
-<div id="views" hidden><h2>Where the photos were taken</h2><svg id="dome" viewBox="-112 -112 224 224" role="img" aria-label="Camera positions from above"></svg><ul id="tips"></ul></div></div></section>
+<p><label><input id="dbg" type="checkbox" checked> Keep processed images for debugging <span class="soft">Takes a little longer</span></label></p><button id="go" class="main" disabled>Build the 3D model</button><p id="msg" role="alert"></p></div></section>
+<section class="band" id="work" style="padding-top:0" hidden><div class="in cols"><div><h2 id="step" aria-live="polite">Starting</h2><progress id="bar" max="1" value="0"></progress><div id="warn" role="alert"></div><div id="log"></div><p class="row"><button id="savedebug" hidden>Save debug images (zip)</button></p></div>
+<div id="views" hidden><h2>Where the photos were taken</h2><div id="domes"></div><ul id="tips"></ul></div></div></section>
 <section class="band" id="done" hidden><div class="in"><h2>Your scan</h2><canvas id="view" tabindex="0" aria-label="3D model, drag to turn"></canvas>
 <dl><div><dt>Size</dt><dd id="dims"></dd></div><div><dt>Volume</dt><dd id="vol"></dd></div><div><dt>Photos used</dt><dd id="used"></dd></div></dl>
-<p><button id="stl" class="main">Save STL</button></p><p>In OpenSCAD: <code>import("scan.stl");</code> The mat is at z = 0. Check one dimension with calipers. Areas no camera could see are filled in.</p></div></section>
+<p><button id="stl" class="main">Save STL</button></p><p>In OpenSCAD: <code>import("scan.stl");</code> <span id="zed">The mat is at z = 0.</span> Check one dimension with calipers. Areas no camera could see are filled in.</p></div></section>
 </main>
 <div id="cam" role="dialog" aria-modal="true" aria-label="Camera" hidden><video id="video" playsinline muted></video><div id="camHud"><svg viewBox="-104 -104 208 208" role="img" aria-label="Angles seen from above, you are at the bottom"><rect x="-10" y="-10" width="20" height="20" fill="#d8542f"/><g id="camDots"></g></svg><div><p id="camSay" aria-live="polite"></p><p id="camCount"></p></div><div id="camBtns"><button id="camUndo">Undo last</button><button id="camShot">Take now</button><button id="camStop" class="main">Done</button></div></div></div>
 <script>{let s='';for(let i=0;i<14;i++){const a=i/14*6.283;s+=`<circle cx="${210+195*Math.cos(a)}" cy="${150+62*Math.sin(a)}" r="5"/>`;if(i<9)s+=`<circle cx="${210+118*Math.cos(i/9*6.283)}" cy="${72+36*Math.sin(i/9*6.283)}" r="5"/>`}document.getElementById('ph').innerHTML=s}</script>
