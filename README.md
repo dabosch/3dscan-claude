@@ -9,7 +9,11 @@ Turns photos of an object on a printed marker mat into a closed 3D mesh in real 
    - about 16 photos in a circle from about 30° above the table
    - about 16 from about 50°
    - 3 or 4 from almost straight above
-3. **Open the page**, add the photos, press *Build the 3D model*, and save the STL.
+3. **Open the page** and get the photos in, one of two ways:
+   - *Use the camera*: the live view finds the mat, shows which of the 31 angles are missing, and takes each photo when you hold still. Nothing ends up in your gallery. The photos are kept in the browser until you press *Remove all*, so a reload doesn't lose them.
+   - *Choose photos*: pick photos you already took.
+
+   Then press *Build the 3D model* and save the STL.
 4. **In OpenSCAD**: `import("scan.stl");` The mat surface is z = 0 and the mat centre is the origin.
 
 Run it locally from this folder, then open http://localhost:8000:
@@ -18,7 +22,7 @@ Run it locally from this folder, then open http://localhost:8000:
 python3 -m http.server 8000
 ```
 
-A web server is needed because browsers don't load the page's modules from `file://`. The browser must support WebGL2.
+A web server is needed because browsers don't load the page's modules from `file://`. The browser must support WebGL2. The live camera needs `https://` or `localhost`. It works in Chrome, but not inside the Claude app, which doesn't give pages the camera.
 
 ## What scans well
 
@@ -30,6 +34,7 @@ Matte objects with visible grain, print or texture scan best. Plain surfaces giv
 | --- | --- |
 | `index.html`, `src/app.js` | The page |
 | `src/mat.js`, `src/markers.js` | Mat geometry and the PDF |
+| `src/capture.js`, `src/store.js` | Live camera view, and keeping its photos in the browser |
 | `src/detect.js` | Finds the mat in a photo (OpenCV, WebAssembly) |
 | `src/solve.js` | Camera positions and lens calibration |
 | `src/gpu.js` | Mat removal, depth and fusion on the graphics chip (WebGL2) |

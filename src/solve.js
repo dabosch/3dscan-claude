@@ -120,3 +120,9 @@ export function calibrate(views, matScale = [1, 1]) {
     return { view: c.v, R, C: [0, 1, 2].map(i => -(R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2])), f: Math.exp(s[0] + c.lf), cx: s[1], cy: s[2], k1: s[3], k2: s[4], w: c.v.w, h: c.v.h, n: c.n, rms: e[e.length >> 1] };
   });
 }
+// Rough camera centre of a single view with a typical phone lens, good to a few degrees. For live guidance only.
+export function quickPose(ids, pts, w, h, f = .74) {
+  if (ids.length < 8) return null; const M = Math.max(w, h), X = ids.map(i => cornerXY(i));
+  const H = homography(X.map(p => [p[0] / 100, p[1] / 100]), X.map((_, i) => [(pts[2 * i] - (w - 1) / 2) / M, (pts[2 * i + 1] - (h - 1) / 2) / M])); if (!H) return null;
+  const { R, t } = poseFromH(H, f), C = [0, 1, 2].map(i => -(R[i] * t[0] + R[3 + i] * t[1] + R[6 + i] * t[2])); return C.every(Number.isFinite) && C[2] > 0 ? C : null;
+}

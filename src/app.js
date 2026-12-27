@@ -5,8 +5,11 @@ import { reconstruct } from './pipeline.js';
 import { stl, closedAsSTL } from './mesh.js';
 import { exif } from './exif.js';
 import { viewer } from './viewer.js';
+import { loadCV } from './cv.js';
+import { capture } from './capture.js';
+import { all, wipe } from './store.js';
 const $ = id => document.getElementById(id), MAXSIDE = 4096, tick = () => new Promise(r => setTimeout(r));
-let files = [], running = false, result = null;
+let files = [], running = false, result = null, slots = [];
 
 // saving: through claude.ai when hosted there, otherwise a normal browser download
 const claudeSave = self.claude?.use ? self.claude.use('downloads').catch(() => null) : Promise.resolve(null);
@@ -17,17 +20,11 @@ async function save(filename, data, type) {
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
 }
-const note = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; };
+const note = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; if (bad) $('msg').scrollIntoView({ block: 'center' }); };
 const guard = f => async () => { try { await f(); } catch (e) { note(e.message || String(e), true); } };
 const bar = (label, v) => { $('step').textContent = label; $('bar').value = v; };
 const log = t => { $('log').textContent += t + '\n'; };
 
-let cvP; function loadCV() {
-  return cvP ??= new Promise((ok, no) => {
-    const s = document.createElement('script'); s.src = 'vendor/opencv.js'; s.onerror = () => { cvP = null; no(new Error('The marker detector could not be loaded.')); };
-    s.onload = async () => { try { let cv = self.cv; if (cv instanceof Promise) cv = await cv; else if (!cv.Mat) await new Promise(r => { cv.onRuntimeInitialized = r; }); ok([cv]); } catch (e) { no(e); } }; document.head.append(s);
-  });
-}
 async function decode(file) { // upright bitmap, at most MAXSIDE long
   const b = await createImageBitmap(file), s = Math.min(1, MAXSIDE / Math.max(b.width, b.height)); if (s === 1) return b;
   const c = new OffscreenCanvas(Math.round(b.width * s), Math.round(b.height * s)); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); b.close(); return c.transferToImageBitmap();
@@ -73,9 +70,20 @@ async function run() {
 $('files').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 $('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); }; $('drop').ondragleave = () => $('drop').classList.remove('over');
 $('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); addFiles(e.dataTransfer.files); };
-$('clear').onclick = () => { files = []; addFiles([]); };
+$('clear').onclick = () => { files = []; slots = []; wipe(); addFiles([]); };
+$('one').onchange = $('files').onchange;
+$('shoot').onclick = async () => {
+  note('');
+  try { await capture((f, taken) => { slots = taken; addFiles(f); if (f.length) $('go').scrollIntoView({ block: 'center' }); }, slots); }
+  catch (e) {
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return note('No camera was found on this device.', true);
+    if (e.name !== 'NotAllowedError') return note('The camera could not start: ' + (e.message || e.name), true); $('nocam').hidden = false; $('nocam').scrollIntoView({ block: 'center' });
+  }
+};
+$('copy').onclick = async () => { const u = self.claude?.use ? document.body.dataset.link : location.href; try { await navigator.clipboard.writeText(u); $('copy').textContent = 'Link copied'; } catch { $('link').textContent = u; } };
 $('go').onclick = guard(async () => { try { await run(); } catch (e) { bar('Stopped', 0); throw e; } });
 $('mat').onclick = guard(() => save('marker-mat-A4.pdf', matPDF(), 'application/pdf'));
 $('stl').onclick = guard(() => save('scan.stl', stl(result.vert, result.tri), 'model/stl'));
 for (const id of ['mw', 'mh', 'detail', 'maxh']) { try { const v = localStorage.getItem('scan-' + id); if (v) $(id).value = v; } catch { } $(id).addEventListener('change', () => { try { localStorage.setItem('scan-' + id, $(id).value); } catch { } }); }
-addFiles([]); self.scanReady = true;
+addFiles([]); all().then(o => { if (!o.length || files.length) return; addFiles(o.map(x => x.file)); slots = o.map(x => x.info?.slot).filter(Boolean); $('count').textContent += ' from your last camera session'; });
+self.scanReady = true;
