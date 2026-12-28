@@ -1,6 +1,7 @@
 // cameras + photos -> closed mesh in millimetres. Photos of several object positions are joined.
 import { Recon } from './gpu.js';
-import { smooth, components, extract } from './mesh.js';
+import { components, extract } from './mesh.js';
+import { settleField } from './field.js';
 import { prepare, register, joinPoint, chain, settle } from './register.js';
 import { MW, MH } from './mat.js';
 // Box around the main cluster of measured points, or null when there are too few to tell.
@@ -29,29 +30,26 @@ async function measure(R, { cams, name, getPhoto, matScale, S, height, T, progre
   const dil = new Uint8Array(hu.length); lab.forEach((l, i) => { if (l === best) { const x = i % n0[0], y = ((i / n0[0]) | 0) % n0[1], z = (i / n0[0] / n0[1]) | 0; for (let k = -1; k < 2; k++) for (let j = -1; j < 2; j++) for (let q = -1; q < 2; q++) { const X = x + q, Y = y + j, Z = z + k; if (X >= 0 && Y >= 0 && Z >= 0 && X < n0[0] && Y < n0[1] && Z < n0[2]) dil[(Z * n0[1] + Y) * n0[0] + X] = 1; } } });
   // The outline is loose where the mat does not form the background. A quick small measurement shows where the object really ends, so the main one can zoom in.
   {
-    const S1 = Math.min(S, 384), v1 = R.aim(cams, c, Math.hypot(...ext) / 2 * 1.02, S1), im = await R.warp(cams, v1, S1, getPhoto, matScale, (i, n) => progress(`${name}: first look at the object`, i / n * .4)), d1 = await R.depth(v1, im, S1, c, dil, O0, n0, h0, (i, n) => progress(`${name}: first look at the object`, .4 + .6 * i / n), 4), fit = tightBox(R.points(v1, d1, S1), O0, n0, h0); R.free(im, d1);
+    const S1 = Math.min(S, 256), v1 = R.aim(cams, c, Math.hypot(...ext) / 2 * 1.02, S1), im = await R.warp(cams, v1, S1, getPhoto, matScale, (i, n) => progress(`${name}: first look at the object`, i / n * .4)), d1 = await R.depth(v1, im, S1, c, dil, O0, n0, h0, (i, n) => progress(`${name}: first look at the object`, .4 + .6 * i / n)), fit = tightBox(R.points(v1, d1, S1), O0, n0, h0); R.free(im, d1);
     if (fit) { for (let k = 0; k < 3; k++) { a[k] = Math.max(a[k], fit.lo[k]); b[k] = Math.min(b[k], fit.hi[k]); } a[2] = 0; box(); T(`${name}: object box ${ext.map(v => v.toFixed(0)).join(' x ')} mm`); for (let i = 0; i < dil.length; i++) if (dil[i]) { const p = [i % n0[0], ((i / n0[0]) | 0) % n0[1], (i / n0[0] / n0[1]) | 0]; if (p.some((v, k) => O0[k] + (v + 1) * h0 < a[k] || O0[k] + v * h0 > b[k])) dil[i] = 0; } }
   }
   const vc = R.aim(cams, c, Math.hypot(...ext) / 2 * 1.02, S), img = await R.warp(cams, vc, S, getPhoto, matScale, (i, n) => progress(`${name}: preparing photos`, i / n));
   if (debug) for (const [i, q] of cams.entries()) debug('3-object-close-up/' + stem(q), await R.picture(img, i, S));
-  const dep = await R.depth(vc, img, S, c, dil, O0, n0, h0, (i, n) => progress(`${name}: measuring depth`, i / n * .8));
-  // Smooth surfaces have too little detail inside a small patch. The same patch on a half size picture covers twice the area.
-  // Below 256 pixels this only blurs edges.
-  let more = null; if (S >= 512) {
-    const S2 = S >> 1, v2 = R.aim(cams, c, Math.hypot(...ext) / 2 * 1.02, S2), i2 = await R.warp(cams, v2, S2, getPhoto, matScale), d2 = await R.depth(v2, i2, S2, c, dil, O0, n0, h0, (i, n) => progress(`${name}: measuring smooth surfaces`, .8 + .2 * i / n));
-    more = { vc: v2, img: i2, dep: d2, S: S2, extra: true };
-  } T(`${name}: depth done`);
+  // A tighter outline, now that the object is large in the pictures. Plain surfaces give no depth of their own and are assumed to follow it.
+  const h1 = Math.max(...ext) / 90, O1 = a.map(v => v - 2 * h1), n1 = ext.map(v => Math.ceil(v / h1) + 4), tight = await R.hull(vc, img, S, O1, n1, h1);
+  const dep = await R.depth(vc, img, S, c, tight, O1, n1, h1, (i, n) => progress(`${name}: measuring depth`, i / n));
+  T(`${name}: depth done`);
   if (debug) for (const [i, q] of cams.entries()) debug('4-depth/' + stem(q), await R.picture(dep, i, S, 'depth'));
-  return { name, vc, img, dep, a, b, ext, more };
+  return { name, vc, img, dep, a, b, ext };
 }
-const layers = ps => ps.flatMap(p => p.more ? [p, { ...p.more, T: p.T }] : [p]), drop = (R, p) => R.free(p.img, p.dep, ...(p.more ? [p.more.img, p.more.dep] : []));
+const drop = (R, p) => R.free(p.img, p.dep);
 // Small single position scan, only used to work out how the object was turned.
 async function sketch(R, p, S) {
-  const h = Math.max(Math.max(...p.ext) / 110, .3), O = [p.a[0] - 2 * h, p.a[1] - 2 * h, -3 * h], n = p.b.map((v, k) => Math.ceil((v - O[k]) / h) + 2), trunc = Math.max(3 * h, 1), v = await R.fuse(layers([p]), S, O, n, h, trunc, null, true), f = smooth(v, n, 4, .25), m = extract(f, n, O, h); if (!m) throw new Error(p.name + ': no closed surface found.');
+  const h = Math.max(Math.max(...p.ext) / 110, .3), O = [p.a[0] - 2 * h, p.a[1] - 2 * h, -3 * h], n = p.b.map((v, k) => Math.ceil((v - O[k]) / h) + 2), trunc = Math.max(3 * h, 1), v = await R.fuse([p], S, O, n, h, trunc, null, true), f = settleField(v, n, h), m = extract(f, n, O, h); if (!m) throw new Error(p.name + ': no closed surface found.');
   const inside = components(Uint8Array.from(f, x => x < 0 ? 1 : 0), n), big = inside.size.indexOf(Math.max(...inside.size)); for (let i = 0; i < f.length; i++) if (f[i] < 0 && inside.lab[i] !== big) f[i] = 1;
   const pts = [], idx = []; for (let i = 0; i < m.vert.length; i += 3) { const q = [m.vert[i], m.vert[i + 1], m.vert[i + 2]], o = q.map((x, k) => Math.floor((x - O[k]) / h)), j = (o[2] * n[1] + o[1]) * n[0] + o[0]; if (q[2] > 1.5 && v.gray[j] >= 0) idx.push(q); } // measured surface only, not filled in
   let s = 7; for (let i = idx.length - 1; i > 0; i--) { s = (s * 1103515245 + 12345) % 2147483648; const j = s % (i + 1);[idx[i], idx[j]] = [idx[j], idx[i]]; } for (const q of idx) { pts.push(q[0], q[1], q[2]); }
-  return prepare({ f, w: v.w, gray: v.gray, n, O, h, trunc, pts: new Float32Array(pts) });
+  return prepare({ f, w: v.ww, b: v.b, gray: v.gray, n, O, h, trunc, pts: new Float32Array(pts) });
 }
 export async function reconstruct({ cams, getPhoto, matScale = [1, 1], S = 768, vox = 200, height = 180, canvas, log = () => { }, progress = () => { }, warn = () => { }, debug, keep }) {
   const R = new Recon(canvas), t0 = performance.now(), T = m => log(`${((performance.now() - t0) / 1000).toFixed(1)} s  ${m}`);
@@ -79,11 +77,11 @@ export async function reconstruct({ cams, getPhoto, matScale = [1, 1], S = 768, 
     let { a, b } = ps[0], h; a = [...a]; b = [...b]; // common box: where all positions agree the object can be
     for (const p of ps.slice(1)) { const c = []; for (let i = 0; i < 8; i++) c.push(joinPoint(p.T, [i & 1 ? p.b[0] : p.a[0], i & 2 ? p.b[1] : p.a[1], i & 4 ? p.b[2] : p.a[2]])); for (let k = 0; k < 3; k++) { a[k] = Math.max(a[k], Math.min(...c.map(q => q[k]))); b[k] = Math.min(b[k], Math.max(...c.map(q => q[k]))); } }
     h = Math.max(Math.max(...b.map((v, k) => v - a[k])) / vox, .15); if (ps.length > 1) { a = a.map(v => v - 3 * h); b = b.map(v => v + 3 * h); a[2] = Math.min(a[2], -3 * h); }
-    // A quick coarse pass finds where the object really is, so the fine volume wastes nothing on empty space.
-    const hc = Math.max(...b.map((v, k) => v - a[k])) / 80, nc = b.map((v, k) => Math.ceil((v - a[k]) / hc)), co = await R.fuse(layers(ps), S, a, nc, hc, 3 * hc), part = components(Uint8Array.from(co.f, v => v < 0 ? 1 : 0), nc), big = part.size.indexOf(Math.max(...part.size.slice(1)));
-    if (big > 0) { const lo = [1e9, 1e9, 1e9], hi = [-1, -1, -1]; part.lab.forEach((l, i) => { if (l === big) [i % nc[0], ((i / nc[0]) | 0) % nc[1], (i / nc[0] / nc[1]) | 0].forEach((v, k) => { lo[k] = Math.min(lo[k], v); hi[k] = Math.max(hi[k], v); }); }); const a0 = a; b = b.map((v, k) => Math.min(v, a0[k] + (hi[k] + 4) * hc)); a = a0.map((v, k) => lo[k] < 4 && k === 2 ? v : Math.max(v, v + (lo[k] - 3) * hc)); h = Math.max(Math.max(...b.map((v, k) => v - a[k])) / vox, .15); T(`Object box ${b.map((v, k) => (v - a[k]).toFixed(0)).join(' x ')} mm`); }
-    const n = b.map((v, k) => Math.ceil((v - a[k]) / h)), vol = await R.fuse(layers(ps), S, a, n, h, Math.max(3 * h, 1), (i, m) => progress('Merging', i / m)); T(`Volume ${n.join(' x ')} at ${h.toFixed(2)} mm`);
+    // A quick coarse pass finds where the object really is, so the fine volume wastes nothing on empty space. Thin parts must not get lost here, so nothing is smoothed and loose pieces count too.
+    const hc = Math.max(...b.map((v, k) => v - a[k])) / 80, nc = b.map((v, k) => Math.ceil((v - a[k]) / hc)), co = settleField(await R.fuse(ps, S, a, nc, hc, 3 * hc), nc, hc, { even: 0 }), part = components(Uint8Array.from(co, v => v < 0 ? 1 : 0), nc), big = part.size.indexOf(Math.max(...part.size.slice(1)));
+    if (big > 0) { const lo = [1e9, 1e9, 1e9], hi = [-1, -1, -1]; part.lab.forEach((l, i) => { if (l && part.size[l] > part.size[big] * .002) [i % nc[0], ((i / nc[0]) | 0) % nc[1], (i / nc[0] / nc[1]) | 0].forEach((v, k) => { lo[k] = Math.min(lo[k], v); hi[k] = Math.max(hi[k], v); }); }); const a0 = a; b = b.map((v, k) => Math.min(v, a0[k] + (hi[k] + 4) * hc)); a = a0.map((v, k) => lo[k] < 4 && k === 2 ? v : Math.max(v, v + (lo[k] - 3) * hc)); h = Math.max(Math.max(...b.map((v, k) => v - a[k])) / vox, .15); T(`Object box ${b.map((v, k) => (v - a[k]).toFixed(0)).join(' x ')} mm`); }
+    const n = b.map((v, k) => Math.ceil((v - a[k]) / h)), votes = await R.fuse(ps, S, a, n, h, Math.max(3 * h, 1), (i, m) => progress('Merging', i / m)); T(`Volume ${n.join(' x ')} at ${h.toFixed(2)} mm`);
     for (const p of ps) drop(R, p); progress('Building surface', 0); await new Promise(r => setTimeout(r));
-    const m = extract(smooth(vol, n, 6, .25), n, a, h); if (!m) throw new Error('No closed surface found.'); T(`Surface ${m.tri.length / 3} triangles`); return { ...m, voxel: h, positions: ps.length };
+    const m = extract(settleField(votes, n, h, { once: true }), n, a, h); if (!m) throw new Error('No closed surface found.'); T(`Surface ${m.tri.length / 3} triangles`); return { ...m, voxel: h, positions: ps.length };
   } finally { R.dispose(); }
 }

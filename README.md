@@ -40,6 +40,8 @@ Matte objects with visible grain, print or texture scan best. Plain surfaces giv
 | `src/detect.js` | Finds the mat in a photo (OpenCV, WebAssembly) |
 | `src/solve.js` | Camera positions and lens calibration |
 | `src/gpu.js` | Mat removal, depth and fusion on the graphics chip (WebGL2) |
+| `src/outline.js` | Sorts single pixels into black mat, white mat or neither, close to the object |
+| `src/field.js` | Turns the votes of all photos into one calm surface |
 | `src/register.js` | Works out how the object was turned between positions |
 | `src/mesh.js` | Closed mesh and STL |
 | `src/zip.js` | Reads and writes zip files |

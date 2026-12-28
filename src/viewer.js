@@ -1,6 +1,7 @@
 // Small orbit viewer for the finished mesh.
+let last = null; // the shown mesh, replaced when a simpler one is picked
 export function viewer(canvas, vert, tri) {
-  const gl = canvas.getContext('webgl2', { antialias: true }); if (!gl) return;
+  const gl = canvas.getContext('webgl2', { antialias: true }); if (!gl) return; last?.stop();
   const nor = new Float32Array(vert.length), lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
   for (let i = 0; i < vert.length; i++) { lo[i % 3] = Math.min(lo[i % 3], vert[i]); hi[i % 3] = Math.max(hi[i % 3], vert[i]); }
   for (let i = 0; i < tri.length; i += 3) {
@@ -12,8 +13,8 @@ in vec3 P,N;uniform vec4 V;uniform vec3 C;uniform vec2 A;out vec3 n;vec3 r(vec3 
 void main(){vec3 q=r(P-C);n=r(N);gl_Position=vec4(q.x/V.z*A.x,q.y/V.z*A.y,-q.z/V.w,1.);}`], [gl.FRAGMENT_SHADER, `#version 300 es
 precision highp float;in vec3 n;out vec4 o;void main(){vec3 m=normalize(n);float d=max(dot(m,normalize(vec3(-.4,.7,.6))),0.)*.75+max(dot(m,normalize(vec3(.7,.1,.4))),0.)*.25;o=vec4(mix(vec3(.10,.16,.27),vec3(1.,.93,.80),d),1);}`]]) { const s2 = gl.createShader(t); gl.shaderSource(s2, s); gl.compileShader(s2); gl.attachShader(p, s2); }
   gl.linkProgram(p); gl.useProgram(p);
-  const buf = (n, d) => { const l = gl.getAttribLocation(p, n); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0); };
-  buf('P', vert); buf('N', nor); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW); gl.enable(gl.DEPTH_TEST);
+  const all = [], buf = (n, d) => { const l = gl.getAttribLocation(p, n); const b = gl.createBuffer(); all.push(b); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0); };
+  buf('P', vert); buf('N', nor); const ix = gl.createBuffer(); all.push(ix); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ix); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tri, gl.STATIC_DRAW); gl.enable(gl.DEPTH_TEST);
   const R = Math.hypot(...hi.map((v, k) => v - lo[k])) / 2, c = lo.map((v, k) => (v + hi[k]) / 2); let az = .6, el = .6, zoom = 1.1;
   const draw = () => {
     const w = canvas.width = canvas.clientWidth * devicePixelRatio, h = canvas.height = canvas.clientHeight * devicePixelRatio, m = Math.min(w, h); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -29,5 +30,5 @@ precision highp float;in vec3 n;out vec4 o;void main(){vec3 m=normalize(n);float
   };
   canvas.onwheel = e => { e.preventDefault(); zoom = Math.max(.1, Math.min(4, zoom * Math.exp(e.deltaY * .001))); draw(); };
   canvas.onkeydown = e => { const k = { ArrowLeft: [-.1, 0], ArrowRight: [.1, 0], ArrowUp: [0, -.1], ArrowDown: [0, .1] }[e.key]; if (k) { e.preventDefault(); az += k[0]; el += k[1]; draw(); } };
-  new ResizeObserver(draw).observe(canvas); draw();
+  const ro = new ResizeObserver(draw); ro.observe(canvas); draw(); last = { stop: () => { ro.disconnect(); all.forEach(b => gl.deleteBuffer(b)); gl.deleteProgram(p); } };
 }

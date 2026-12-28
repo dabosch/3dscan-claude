@@ -10,7 +10,7 @@ import { capture } from './capture.js';
 import { all, wipe } from './store.js';
 import { zip, unzip } from './zip.js';
 const $ = id => document.getElementById(id), MAXSIDE = 4096, tick = () => new Promise(r => setTimeout(r));
-let sides = [{ files: [], slots: [] }], cur = 0, running = false, result = null, debug = []; // sides: one per object position
+let sides = [{ files: [], slots: [] }], cur = 0, running = false, result = null, full = null, debug = []; // sides: one per object position
 
 // saving: through claude.ai when hosted there, otherwise a normal browser download
 const claudeSave = self.claude?.use ? self.claude.use('downloads').catch(() => null) : Promise.resolve(null);
@@ -60,6 +60,12 @@ function dome(pos, cams, bad) { // camera positions seen from above
   if (gap > 45) tips.push(`There is a ${Math.round(gap)}° gap in the circle around the object. Add photos there.`); if (low < 8) tips.push('Few low photos. Sides and undercuts need a circle from about 30° above the table.'); if (!high) tips.push('No photo from almost straight above. Add two or three.');
   if (bad.length) tips.push(`Not used, too little of the mat visible or sharp: ${bad.join(', ')}.`); $('tips').append(...tips.map(t => { const li = document.createElement('li'); li.textContent = (many ? `Position ${pos + 1}: ` : '') + t; return li; })); $('views').hidden = false;
 }
+// Fewer triangles, as long as the surface moves by no more than the chosen distance. OpenSCAD gets slow with many.
+function reduce() {
+  const goal = +$('exact').value; let M, o; for (const t of [1, .9, 1.1, .75, .5, .25, .1, 0]) { M = t ? full.simplify(goal * t) : full; o = M.getMesh(); if (closedAsSTL(o.vertProperties, o.triVerts)) break; }
+  M = M.decompose().sort((p, q) => q.volume() - p.volume())[0]; o = M.getMesh(); result = { vert: o.vertProperties, tri: o.triVerts, volume: M.volume() }; const bb = M.boundingBox();
+  $('dims').textContent = [0, 1, 2].map(k => (bb.max[k] - bb.min[k]).toFixed(1)).join(' × ') + ' mm'; $('vol').textContent = (result.volume / 1000).toFixed(1) + ' cm³'; $('count3').textContent = (o.triVerts.length / 3).toLocaleString('en'); viewer($('view'), result.vert, result.tri);
+}
 async function run() {
   if (running) return; running = true; let wake; navigator.wakeLock?.request('screen').then(l => { wake = l; if (!running) l.release(); }).catch(() => { }); // a sleeping screen slows the work down a lot
   $('go').disabled = true; $('work').hidden = false; $('done').hidden = true; $('log').textContent = ''; $('domes').replaceChildren(); $('tips').replaceChildren(); $('warn').replaceChildren(); debug = []; $('savedebug').hidden = true; note('');
@@ -86,10 +92,9 @@ async function run() {
     log(`${cams.length} photos used, mat fits within ${med.toFixed(2)} pixels`); const b = cams.flatMap(c => c.bump), dev = Math.max(...b) - Math.min(...b); if (dev > 1) log(`The paper is wavy by ${dev.toFixed(1)} mm. The scanner allows for that, but gluing it to a flat board makes the scan better.`); if (med > 1.5) log('That is a loose fit.'); for (const k of new Set(cams.map(c => c.view.pass))) dome(k, cams.filter(c => c.view.pass === k), bad[k]);
     const [S, vox] = $('detail').value.split(',').map(Number), limit = Math.max(20, +$('maxh').value || 180);
     const m = await reconstruct({ cams, getPhoto: v => decode(v.file), matScale: [sx, sy], S, vox, height: limit, canvas: new OffscreenCanvas(1, 1), log, progress: bar, warn, debug: wantDebug ? keepDebug : null });
-    bar('Simplifying the mesh', .5); await tick(); const { default: Module } = await import('../vendor/manifold.js'), w = await Module(); w.setup();
-    let M = new w.Manifold(new w.Mesh({ numProp: 3, vertProperties: m.vert, triVerts: m.tri })); if (M.status() !== 'NoError') throw new Error('The surface is not closed: ' + M.status()); M = M.decompose().sort((p, q) => q.volume() - p.volume())[0]; 
-    let o; for (const t of [.12, .1, .14, .08, .05, .02, 0]) { const c = t ? M.simplify(m.voxel * t) : M; o = c.getMesh(); if (closedAsSTL(o.vertProperties, o.triVerts) || !t) { M = c.decompose().sort((p, q) => q.volume() - p.volume())[0]; o = M.getMesh(); break; } } result = { vert: o.vertProperties, tri: o.triVerts, volume: M.volume() }; const bb = M.boundingBox(), dim = [0, 1, 2].map(k => bb.max[k] - bb.min[k]);
-    log(`${result.tri.length / 3} triangles after simplifying`); $('dims').textContent = dim.map(v => v.toFixed(1)).join(' × ') + ' mm'; $('vol').textContent = (result.volume / 1000).toFixed(1) + ' cm³'; $('used').textContent = cams.length; $('zed').hidden = m.positions > 1; $('done').hidden = false; viewer($('view'), result.vert, result.tri); bar('Finished', 1); $('done').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+    bar('Simplifying the mesh', .5); await tick(); const { default: Module } = await import('../vendor/manifold.js'), w = await Module(); w.setup(); full?.delete();
+    let M = new w.Manifold(new w.Mesh({ numProp: 3, vertProperties: m.vert, triVerts: m.tri })); if (M.status() !== 'NoError') throw new Error('The surface is not closed: ' + M.status()); full = M.decompose().sort((p, q) => q.volume() - p.volume())[0];
+    reduce(); log(`${result.tri.length / 3} triangles after simplifying`); $('used').textContent = cams.length; $('zed').hidden = m.positions > 1; $('done').hidden = false; bar('Finished', 1); $('done').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
   } finally { running = false; wake?.release().catch(() => { }); show(); $('savedebug').hidden = !debug.length; }
 }
 $('files').onchange = async e => { const l = [...e.target.files]; e.target.value = ''; await guard(() => addAny(l))(); };
@@ -124,8 +129,9 @@ $('shoot').onclick = async () => {
 $('copy').onclick = async () => { const u = self.claude?.use ? document.body.dataset.link : location.href; try { await navigator.clipboard.writeText(u); $('copy').textContent = 'Link copied'; } catch { $('link').textContent = u; } };
 $('go').onclick = guard(async () => { try { await run(); } catch (e) { bar('Stopped', 0); throw e; } });
 $('mat').onclick = guard(() => save('marker-mat-A4.pdf', matPDF(), 'application/pdf'));
+$('exact').onchange = guard(() => { if (full) reduce(); });
 $('stl').onclick = guard(() => save('scan.stl', stl(result.vert, result.tri), 'model/stl'));
-for (const id of ['mw', 'mh', 'detail', 'maxh']) { try { const v = localStorage.getItem('scan-' + id); if (v) $(id).value = v; } catch { } $(id).addEventListener('change', () => { try { localStorage.setItem('scan-' + id, $(id).value); } catch { } }); }
+for (const id of ['mw', 'mh', 'detail', 'maxh', 'exact']) { try { const v = localStorage.getItem('scan-' + id); if (v) $(id).value = v; } catch { } $(id).addEventListener('change', () => { try { localStorage.setItem('scan-' + id, $(id).value); } catch { } }); }
 for (const id of ['dbg']) { try { const v = localStorage.getItem('scan-' + id); if (v) $(id).checked = v === '1'; } catch { } $(id).addEventListener('change', () => { try { localStorage.setItem('scan-' + id, $(id).checked ? '1' : '0'); } catch { } }); }
 show(); all().then(o => {
   if (!o.length || total()) return; for (const x of o) { const k = x.info?.pass || 0; while (sides.length <= k) sides.push({ files: [], slots: [] }); if (x.info?.slot) { x.file.slot = x.info.slot; sides[k].slots.push(x.info.slot); } sides[k].files.push(x.file); }

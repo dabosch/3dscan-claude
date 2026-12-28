@@ -1,16 +1,4 @@
 // Volume clean-up and triangle extraction. Marching tetrahedra: always closed and two-manifold, which OpenSCAD needs.
-export function smooth({ f, w }, n, iters, lam) {
-  const [X, Y, Z] = n, XY = X * Y; let a = f, b = new Float32Array(f.length);
-  for (let it = 0; it < iters; it++) {
-    b.set(a);
-    for (let z = 0; z < Z; z++) for (let y = 1; y < Y - 1; y++) for (let x = 1, i = z * XY + y * X + 1; x < X - 1; x++, i++) {
-      const up = z < Z - 1 ? a[i + XY] : 1, dn = z > 0 ? a[i - XY] : a[i]; // the cut at the mat plane must not round the bottom edge
-      const s = a[i - 1] + a[i + 1] + a[i - X] + a[i + X] + up + dn; b[i] = (w[i] * f[i] + lam * s) / (w[i] + 6 * lam);
-    }
-    if (a === f) a = new Float32Array(f.length); [a, b] = [b, a];
-  }
-  return a;
-}
 export function components(inside, n) { // 6-connected labels, sizes
   const [X, Y, Z] = n, XY = X * Y, lab = new Int32Array(inside.length), size = [0], stack = [];
   for (let s = 0; s < inside.length; s++) if (inside[s] && !lab[s]) {

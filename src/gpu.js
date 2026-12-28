@@ -1,5 +1,6 @@
 // Surface reconstruction in WebGL2: mat segmentation, coarse hull, PatchMatch stereo, volumetric fusion.
 import { MW, MH, SX, SY, SQ, PAGE, drawMat } from './mat.js';
+import { sortPixels } from './outline.js';
 import { joinCamera } from './register.js';
 const VS = `#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
@@ -11,11 +12,12 @@ const FS_WARP = HEAD + `#define HMW ${(MW / 2).toFixed(1)}
 #define HMH ${(MH / 2).toFixed(1)}
 #define SQ ${SQ.toFixed(1)}
 #define BN vec2(${SX - 1}.,${SY - 1}.)
-uniform sampler2D uPhoto,uMat,uBump;uniform mat3 uR,uRo;uniform vec3 uC;uniform vec4 uKo;uniform vec2 uDist,uSize,uMatScale;uniform float uF,uS,uWin,uRmax;out vec4 o;
+uniform sampler2D uPhoto,uMat,uBump;uniform mat3 uR,uRo;uniform vec3 uC;uniform vec4 uKo;uniform vec2 uDist,uSize,uMatScale;uniform float uF,uS,uWin,uRmax;layout(location=0) out vec4 o;layout(location=1) out vec4 oC;
 vec3 ray(vec2 p){return vec3((p-.5*uS)/uF,1.)*uR;}
-float photo(vec2 p){vec3 c=uRo*ray(p);if(c.z<=0.)return -1.;vec2 q=c.xy/c.z;float r=dot(q,q);if(r>uRmax)return -1.;q*=1.+r*(uDist.x+uDist.y*r);
- vec2 uv=(q*uKo.xy+uKo.zw+.5)/uSize;if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return -1.;
- return dot(textureLod(uPhoto,uv,max(0.,log2(uKo.x/uF))).rgb,vec3(.299,.587,.114));}
+vec3 color(vec2 p){vec3 c=uRo*ray(p);if(c.z<=0.)return vec3(-1);vec2 q=c.xy/c.z;float r=dot(q,q);if(r>uRmax)return vec3(-1);q*=1.+r*(uDist.x+uDist.y*r);
+ vec2 uv=(q*uKo.xy+uKo.zw+.5)/uSize;if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return vec3(-1);
+ return textureLod(uPhoto,uv,max(0.,log2(uKo.x/uF))).rgb;}
+float photo(vec2 p){return dot(color(p),vec3(.299,.587,.114));}
 float mat(vec2 p,out float ok){vec3 d=ray(p);ok=0.;if(d.z>=-1e-4)return 0.;float t=-uC.z/d.z;vec2 m=(uC.xy+d.xy*t)/uMatScale;
  for(int i=0;i<2;i++){vec2 b=vec2(m.x+HMW,HMH-m.y)/SQ-.5;t=(textureLod(uBump,b/BN,0.).r-uC.z)/d.z;m=(uC.xy+d.xy*t)/uMatScale;} // the paper is not quite flat
  if(abs(m.x)>${(PAGE[0] / 2 - 1).toFixed(1)}||abs(m.y)>${(PAGE[1] / 2 - 1).toFixed(1)})return 0.;ok=1.;
@@ -26,9 +28,11 @@ float match(vec2 p,float g,float t0,float win,float nmin,float emax){float w=0.,
   for(int j=-4;j<=4;j++)for(int i=-4;i<=4;i++){vec2 q=p+vec2(i,j)*win;float k,m=mat(q,k),h=photo(q);if(k>0.&&h>=0.){w++;a+=m;b+=h;aa+=m*m;bb+=h*h;ab+=m*h;}}
   if(w<41.)return 0.;a/=w;b/=w;aa=aa/w-a*a;bb=bb/w-b*b;ab=ab/w-a*b;if(aa<.015||bb<.0004)return 0.;
   return ab/sqrt(aa*bb)>nmin&&abs(g-(b+ab/aa*(t0-a)))/sqrt(bb)<emax?1.:0.;}
-void main(){vec2 p=gl_FragCoord.xy;float g=photo(p),bg=0.,ok;if(g>=0.){float t0=mat(p,ok);
+void main(){vec2 p=gl_FragCoord.xy;float g=photo(p),bg=0.,ok;oC=vec4(max(color(p),0.),0);if(g>=0.){float t0=mat(p,ok);if(ok>0.)oC.a=(1.+254.*t0)/255.;
  if(ok>0.){bg=match(p,g,t0,uWin,.86,.6);if(bg==0.)bg=match(p,g,t0,uWin*2.4,.86,.45);if(bg==0.)bg=match(p,g,t0,max(1.,uWin*.5),.9,.5);}}
  o=vec4(max(g,0.),bg,g>=0.?(ok>0.?1.:.6):0.,1);}`;
+const FS_HALF = HEAD + `uniform sampler2DArray uImg;uniform int uI;uniform float uS;out vec4 o;void main(){o=textureLod(uImg,vec3(gl_FragCoord.xy/uS,uI),0.);o.g=o.g>.6?1.:0.;}`;
+const FS_MASK = HEAD + `uniform sampler2D uWas,uBg;out vec4 o;void main(){ivec2 p=ivec2(gl_FragCoord.xy);o=texelFetch(uWas,p,0);o.g=texelFetch(uBg,p,0).r;}`;
 const VIEWS = `uniform mat3 uRs[N];uniform vec3 uCs[N];uniform float uFs[N];uniform float uS;
 vec3 proj(int i,vec3 X){vec3 c=uRs[i]*(X-uCs[i]);return vec3(c.xy/c.z*uFs[i]+.5*uS,c.z);}
 `;
@@ -37,8 +41,9 @@ const SLICES = `uniform ivec3 uN3;uniform vec3 uO;uniform float uH;uniform int u
 vec3 voxel(){ivec2 g=ivec2(gl_FragCoord.xy),c=g/uN3.xy;return uO+(vec3(g-c*uN3.xy,uZ+c.y*uN3.z+c.x)+.5)*uH;} // uN3.z: slices per row
 `;
 const FS_HULL = n => HEAD + `#define N ${n}\n` + VIEWS + `${SLICES}uniform sampler2DArray uImg;out vec4 o;
-void main(){vec3 X=voxel();float seen=0.,bg=0.,on=0.;
- for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(0)))||any(greaterThanEqual(p.xy,vec2(uS))))continue;vec4 t=texelFetch(uImg,ivec3(p.xy,i),0);if(t.b<.5)continue;seen++;bg+=t.g;if(t.b>.8)on++;}
+void main(){vec3 X=voxel();float seen=0.,bg=0.,on=0.,k=0.,w=0.;
+ for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(0)))||any(greaterThanEqual(p.xy,vec2(uS))))continue;vec4 t=texelFetch(uImg,ivec3(p.xy,i),0);if(t.b<.5)continue;seen++;if(t.g>.5)bg++;else if(t.g>.3)w++;else if(t.g>.1)k++;if(t.b>.8)on++;}
+ if(k>=2.&&w>=2.)bg+=min(k,2.*w); // black on black and white on white: nothing is there, see outline.js
  o=vec4(seen/255.,bg/255.,on/255.,1);}`;
 const FS_RANGE = HEAD + `uniform mat3 uR;uniform vec3 uC,uO;uniform float uF,uS,uH;uniform sampler3D uHull;uniform sampler2DArray uImg;uniform int uI;out vec4 o;
 void main(){vec3 d=vec3((gl_FragCoord.xy-.5*uS)/uF,1.)*uR,sz=vec3(textureSize(uHull,0))*uH;vec3 a=(uO-uC)/d,b=(uO+sz-uC)/d,mn=min(a,b),mx=max(a,b);
@@ -50,10 +55,16 @@ const FS_PM = HEAD + `uniform sampler2D uState,uCost,uRange;uniform sampler2DArr
 layout(location=0) out vec4 oS;layout(location=1) out vec4 oC;
 uint sd;float rnd(){sd=sd*747796405u+2891336453u;uint w=((sd>>((sd>>28u)+4u))^sd)*277803737u;return float((w>>22u)^w)/4294967296.;}
 float lum(vec2 p,int l){return textureLod(uImg,vec3(p/uS,l),0.).r;}
-float rv[36];vec3 rr[36];float rw[36];float ra,rb;
-void prep(vec2 p){float c=lum(p,uRef);float sw=0.;ra=0.;rb=0.;int k=0;for(int j=0;j<6;j++)for(int i=0;i<6;i++){vec2 q=vec2(i,j)*2.-5.;float v=lum(p+q,uRef);float w=exp(-abs(v-c)*5.-dot(q,q)/50.);
-  rv[k]=v;rw[k]=w;rr[k]=vec3((p+q-.5*uS)/uF,1.);sw+=w;ra+=w*v;rb+=w*v*v;k++;}
- for(int i=0;i<36;i++)rw[i]/=sw;ra/=sw;rb=rb/sw-ra*ra;}
+float rv[36];vec3 rr[36];float rw[36];float ra,rb,cf,pd;uniform sampler2D uPrior;uniform float uHas;vec4 nd[8];uniform float uNoise,uSmooth,uNear,uH;float near;
+void prep(vec2 p){float c=lum(p,uRef);float sw=0.;ra=0.;rb=0.;int k=0;vec2 gx=vec2(0),xx=vec2(1e-6);for(int j=0;j<6;j++)for(int i=0;i<6;i++){vec2 q=vec2(i,j)*2.-5.;float v=lum(p+q,uRef);float w=textureLod(uImg,vec3((p+q)/uS,uRef),0.).g>.5||texelFetch(uRange,clamp(ivec2(p+q),ivec2(0),ivec2(uS)-1),0).y<=0.?0.:exp(-abs(v-c)*5.-dot(q,q)/50.);
+  rv[k]=v;rw[k]=w;rr[k]=vec3((p+q-.5*uS)/uF,1.);sw+=w;ra+=w*v;rb+=w*v*v;gx+=w*(v-c)*q;xx+=w*q*q;k++;}
+ for(int i=0;i<36;i++)rw[i]/=sw;ra/=sw;rb=max(0.,rb/sw-ra*ra);gx=gx*gx/xx/sw;float re=max(0.,rb-gx.x-gx.y);cf=re/(re+uNoise);near=texelFetch(uRange,ivec2(p),0).x+uH; // smooth shading is no detail
+ pd=0.;if(uHas>0.){vec4 h=texelFetch(uPrior,ivec2(p*uHas),0);if(h.w>0.)pd=dot(h.xyz,vec3(((floor(p*uHas)+.5)/uHas-.5*uS)/uF,1.))*h.w/dot(h.xyz,vec3((p-.5*uS)/uF,1.));}
+ for(int k=0;k<8;k++){ivec2 q=ivec2(p)+(k<4?1:4)*ivec2((k&3)==0?1:(k&3)==1?-1:0,(k&3)==2?1:(k&3)==3?-1:0);nd[k]=vec4(0);if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(uS)))||uInit==1)continue;
+  float D=texelFetch(uState,q,0).w;if(D<=0.)continue;nd[k]=vec4((vec2(q)+.5-.5*uS)/uF,D,exp(-abs(texelFetch(uImg,ivec3(q,uRef),0).r-c)*15.));}}
+// how far the plane h is from the depths next door, in pixels
+float rough(vec2 p,vec4 h){float nx=dot(h.xyz,vec3((p-.5*uS)/uF,1.))*h.w,a=0.,w=1e-3;for(int k=0;k<8;k++){vec4 n=nd[k];if(n.w<=0.)continue;float d=nx/dot(h.xyz,vec3(n.xy,1.));a+=n.w*(d<=0.?1.:min(1.,abs(d-n.z)*uF/n.z/(k<4?1.:3.)));w+=n.w;}
+ float d=nx/dot(h.xyz,vec3((p-.5*uS)/uF,1.));return uNear*(1.-cf)*clamp((d-near)/20.,0.,1.)+uSmooth*(1.-.7*cf)*(a/w+(pd>0.?.5*min(1.,abs(d-pd)*uF/pd/4.):0.));}
 float cost(vec2 p,vec4 h){vec3 r0=vec3((p-.5*uS)/uF,1.);float nx=dot(h.xyz,r0)*h.w;if(nx>-1e-3*h.w)return 2.;float cs[6];
  for(int s=0;s<6;s++){cs[s]=2.;if(s>=uN)continue;mat3 H=uRel[s]*nx+outerProduct(uTr[s],h.xyz);float a=0.,b=0.,c=0.;bool bad=false;
   vec3 z0=H*r0;if(z0.z*nx<=0.){continue;}
@@ -62,31 +73,40 @@ float cost(vec2 p,vec4 h){vec3 r0=vec3((p-.5*uS)/uF,1.);float nx=dot(h.xyz,r0)*h
   b-=a*a;c-=a*ra;cs[s]=1.-c/sqrt(max(b,1e-9)*max(rb,1e-9)+1e-10);}
  // mean of the best half of the source views, tolerates occlusion
  for(int i=0;i<3;i++)for(int j=i+1;j<6;j++)if(cs[j]<cs[i]){float t=cs[i];cs[i]=cs[j];cs[j]=t;}
- return uN>=5?(cs[0]+cs[1]+cs[2])/3.:(cs[0]+cs[1])/2.;}
+ float m=uN>=5?(cs[0]+cs[1]+cs[2])/3.:(cs[0]+cs[1])/2.;return m>=2.?m:mix(.4,m,cf);} // a plain patch tells nothing
 vec3 rndN(vec3 r0){vec3 n=normalize(vec3(rnd(),rnd(),rnd())*2.-1.);return dot(n,r0)>0.?-n:n;}
 void main(){vec2 p=gl_FragCoord.xy;ivec2 ip=ivec2(p);vec2 rg=texelFetch(uRange,ip,0).xy;if(rg.y<=0.){oS=vec4(0);oC=vec4(2);return;}
  sd=uint(ip.x)*1973u+uint(ip.y)*9277u+uint(uIter)*26699u+uint(uRef)*7919u;rnd();rnd();vec3 r0=vec3((p-.5*uS)/uF,1.);prep(p);vec4 b;float bc;
- if(uInit==1){bc=9.;for(int i=0;i<5;i++){vec4 h=vec4(rndN(r0),mix(rg.x,rg.y,rnd()*rnd()));float c=cost(p,h);if(c<bc){bc=c;b=h;}}oS=b;oC=vec4(bc);return;}
- b=texelFetch(uState,ip,0);bc=texelFetch(uCost,ip,0).r;int far=uIter%2==0?5:3;
+ if(uInit==1){bc=9.;if(uHas>0.){ // start from the smaller picture
+  for(int k=0;k<5;k++){vec2 q=floor(p*uHas+(k==0?vec2(0):vec2((k&1)*2-1,(k&2)-1)*.5));if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(uS*uHas))))continue;vec4 h=texelFetch(uPrior,ivec2(q),0);if(h.w<=0.)continue;
+   float dd=dot(h.xyz,vec3(((q+.5)/uHas-.5*uS)/uF,1.))*h.w/dot(h.xyz,r0);if(dd<rg.x||dd>rg.y)continue;h.w=dd;float c=cost(p,h);if(c<bc){bc=c;b=h;}}
+  if(bc<2.){oS=b;oC=vec4(bc,cf,0,0);return;}}
+  for(int i=0;i<5;i++){vec4 h=vec4(rndN(r0),mix(rg.x,rg.y,rnd()*rnd()));float c=cost(p,h);if(c<bc){bc=c;b=h;}}oS=b;oC=vec4(bc);return;}
+ b=texelFetch(uState,ip,0);float bp=texelFetch(uCost,ip,0).r;bc=bp+rough(p,b);int far=uIter%2==0?5:3;
  for(int k=0;k<8;k++){ivec2 d=k<4?ivec2(k==0?1:k==1?-1:0,k==2?1:k==3?-1:0):ivec2(k<6?far:-far,(k&1)==0?far:-far);ivec2 q=ip+d;if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(uS))))continue;
-  vec4 h=texelFetch(uState,q,0);if(h.w<=0.)continue;float nx=dot(h.xyz,vec3((vec2(q)+.5-.5*uS)/uF,1.))*h.w,dd=nx/dot(h.xyz,r0);if(dd<rg.x||dd>rg.y)continue;h.w=dd;float c=cost(p,h);if(c<bc){bc=c;b=h;}}
+  vec4 h=texelFetch(uState,q,0);if(h.w<=0.)continue;float nx=dot(h.xyz,vec3((vec2(q)+.5-.5*uS)/uF,1.))*h.w,dd=nx/dot(h.xyz,r0);if(dd<rg.x||dd>rg.y)continue;h.w=dd;float c=cost(p,h),t=c+rough(p,h);if(t<bc){bc=t;bp=c;b=h;}}
  float sc=pow(.45,float(uIter));for(int k=0;k<4;k++){vec4 h=b;if(k!=1)h.w+=(rnd()*2.-1.)*(rg.y-rg.x)*.25*sc*(k==3?.1:1.);if(k!=0){h.xyz=normalize(h.xyz+(vec3(rnd(),rnd(),rnd())*2.-1.)*(k==3?.15:.8)*max(sc,.08));}
-  if(h.w<rg.x||h.w>rg.y||dot(h.xyz,r0)>=0.)continue;float c=cost(p,h);if(c<bc){bc=c;b=h;}}
- oS=b;oC=vec4(bc);}`;
+  if(h.w<rg.x||h.w>rg.y||dot(h.xyz,r0)>=0.)continue;float c=cost(p,h),t=c+rough(p,h);if(t<bc){bc=t;bp=c;b=h;}}
+ oS=b;oC=vec4(bp,cf,0,0);}`;
 // packs depth minus centre distance and normal weight; drops weak matches
-const FS_PACK = HEAD + `uniform sampler2D uState,uCost,uRange;uniform float uF,uS,uD0;out vec4 o;void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec4 h=texelFetch(uState,p,0);float c=texelFetch(uCost,p,0).r;
- vec3 r=normalize(vec3((gl_FragCoord.xy-.5*uS)/uF,1.));float w=clamp(-dot(r,h.xyz),0.,1.);w=c<.45&&h.w>0.&&w>.12?w*(1.-c):0.;o=vec4(h.w-uD0,w,0,1);}`;
+const FS_PACK = HEAD + `#define HMW ${(MW / 2).toFixed(1)}
+#define HMH ${(MH / 2).toFixed(1)}
+uniform sampler2D uState,uCost,uRange,uBump;uniform mat3 uR;uniform vec3 uC;uniform float uF,uS,uD0;out vec4 o;void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec4 h=texelFetch(uState,p,0);float c=texelFetch(uCost,p,0).r;
+ vec3 X=uC+vec3((gl_FragCoord.xy-.5*uS)/uF,1.)*h.w*uR;float up=X.z-textureLod(uBump,(vec2(X.x+HMW,HMH-X.y)/${SQ.toFixed(1)}-.5)/vec2(${SX - 1}.,${SY - 1}.),0.).r; // height above the paper
+ vec3 r=normalize(vec3((gl_FragCoord.xy-.5*uS)/uF,1.));float w=clamp(-dot(r,h.xyz),0.,1.);float cf=texelFetch(uCost,p,0).g;w=c<.45&&h.w>0.&&w>.12?w*(1.-c)*mix(.12,1.,cf)*step(.7,up):0.;o=vec4(h.w-uD0,w,0,1);}`;
 const FS_CHECK = n => HEAD + `#define N ${n}\n` + VIEWS + `uniform sampler2DArray uDep;uniform float uD0[N];uniform int uRef;uniform int uIdx[6];uniform int uN;out vec4 o;
 vec3 back(int i,vec2 p,float d){return uCs[i]+(vec3((p-.5*uS)/uFs[i],1.)*d)*uRs[i];}
 void main(){vec4 t=texelFetch(uDep,ivec3(gl_FragCoord.xy,uRef),0);o=vec4(0,0,0,1);if(t.g<=0.)return;float d=t.r+uD0[uRef];vec3 X=back(uRef,gl_FragCoord.xy,d);float n=1.,s=d;
  for(int k=0;k<uN;k++){int i=uIdx[k];vec3 q=proj(i,X);if(any(lessThan(q.xy,vec2(0)))||any(greaterThanEqual(q.xy,vec2(uS))))continue;vec4 e=texelFetch(uDep,ivec3(q.xy,i),0);if(e.g<=0.)continue;
-  vec3 b=proj(uRef,back(i,floor(q.xy)+.5,e.r+uD0[i]));if(abs(b.z-d)<2.*d/uFs[uRef]&&distance(b.xy,gl_FragCoord.xy)<1.7){n++;s+=b.z;}}
+  vec3 b=proj(uRef,back(i,floor(q.xy)+.5,e.r+uD0[i]));float l=t.g<.2?2.:1.;if(abs(b.z-d)<2.*l*d/uFs[uRef]&&distance(b.xy,gl_FragCoord.xy)<1.7*l){n++;s+=b.z;}}
  if(n>=3.)o=vec4(s/n-uD0[uRef],t.g*min(n-2.,3.),0,1);}`;
 const FS_FUSE = n => HEAD + `#define N ${n}\n` + VIEWS + `${SLICES}uniform sampler2DArray uImg,uDep;uniform float uD0[N],uT;layout(location=0) out vec4 o;layout(location=1) out vec4 oG;
-void main(){vec3 X=voxel();float s=0.,w=0.,fr=0.,bg=0.,seen=0.,g=0.,gw=0.;
- for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(1)))||any(greaterThanEqual(p.xy,vec2(uS-1.))))continue;ivec3 q=ivec3(p.xy,i);vec4 im=texelFetch(uImg,q,0);if(im.b<.5)continue;seen++;if(im.g>.5)bg++;
-  vec4 d=texelFetch(uDep,q,0);if(d.g<=0.)continue;float e=d.r+uD0[i]-p.z;if(e>uT)fr+=d.g;else if(e>-uT){s+=d.g*e/uT;w+=d.g;float k=d.g*max(0.,1.-abs(e)/uH);g+=k*im.r;gw+=k;}}
- o=vec4(s,w,fr,bg+128.*min(seen,3.));oG=vec4(g,gw,0,1);}`;
+void main(){vec3 X=voxel();float s=0.,w=0.,fr=0.,bg=0.,k=0.,w2=0.,seen=0.,g=0.,gw=0.;
+ for(int i=0;i<N;i++){vec3 p=proj(i,X);if(p.z<=0.||any(lessThan(p.xy,vec2(1)))||any(greaterThanEqual(p.xy,vec2(uS-1.))))continue;ivec3 q=ivec3(p.xy,i);vec4 im=texelFetch(uImg,q,0);if(im.b<.5)continue;seen++;
+  vec4 d=texelFetch(uDep,q,0);float e=d.r+uD0[i]-p.z;if(im.g>.5)bg++;else if(d.g<=0.||e>-uT){if(im.g>.3)w2++;else if(im.g>.1)k++;} // a surface in front says nothing about the mat
+  if(d.g<=0.)continue;if(e>uT)fr+=d.g;else if(e>-uT){s+=d.g*e/uT;w+=d.g;float v=d.g*max(0.,1.-abs(e)/uH);g+=v*im.r;gw+=v;}}
+ if(k>=2.&&w2>=2.)bg+=min(k,2.*w2);
+ o=vec4(s,w,fr,min(bg,127.)+128.*min(seen,3.));oG=vec4(g,gw,0,1);}`;
 
 // Browsers slow timers down to one per second in a hidden tab, but not messages.
 const pause = () => new Promise(r => { if (!document.hidden) return setTimeout(r, 2); const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
@@ -99,7 +119,7 @@ export class Recon {
     if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('This graphics driver cannot write floating point textures.');
     gl.getExtension('OES_texture_float_linear'); this.fb = gl.createFramebuffer(); this.vao = gl.createVertexArray(); gl.bindVertexArray(this.vao); this.progs = new Map(); this.tex = new Set();
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.disable(gl.DITHER);
-    const c = new OffscreenCanvas(MW * 8, MH * 8); drawMat(c.getContext('2d'), 8);
+    this.none = this.tex2(gl.RGBA32F, 1, 1); const c = new OffscreenCanvas(MW * 8, MH * 8); drawMat(c.getContext('2d'), 8);
     this.mat = this.make(gl.TEXTURE_2D, gl.LINEAR_MIPMAP_LINEAR); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D);
   }
   get maxViews() { const gl = this.gl; return Math.min(120, Math.floor((gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) - 24) / 6)); }
@@ -151,15 +171,18 @@ export class Recon {
     });
   }
   async warp(cams, vc, S, getPhoto, matScale, tick) {
-    const gl = this.gl, img = this.arr(gl.RGBA8, S, cams.length, gl.LINEAR), bump = this.make(gl.TEXTURE_2D, gl.LINEAR);
+    const gl = this.gl, img = this.arr(gl.RGB10_A2, S, cams.length, gl.LINEAR), raw = this.tex2(gl.RGB10_A2, S, S), col = this.tex2(gl.RGBA8, S, S), mask = this.tex2(gl.R8, S, S), px = new Uint8Array(S * S * 4), bg = new Uint8Array(S * S), bump = this.bump ??= this.make(gl.TEXTURE_2D, gl.LINEAR); gl.bindTexture(gl.TEXTURE_2D, bump);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, SX - 1, SY - 1, 0, gl.RED, gl.FLOAT, new Float32Array(cams[0].bump ?? (SX - 1) * (SY - 1)));
     for (let i = 0; i < cams.length; i++) {
       const c = cams[i], v = vc[i], b = await getPhoto(c.view), ph = this.make(gl.TEXTURE_2D, gl.LINEAR_MIPMAP_LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, b); gl.generateMipmap(gl.TEXTURE_2D); b.close?.();
       this.use(FS_WARP, { uPhoto: ph, uMat: this.mat, uBump: bump, uR: T3(v.R), uRo: T3(c.R), uC: v.C, uKo: [c.f, c.f, c.cx, c.cy], uDist: [c.k1, c.k2], uSize: [c.w, c.h], uMatScale: matScale, uRmax: (Math.hypot(c.w, c.h) / 2 / c.f) ** 2 * 1.3, uF: v.f, uS: S, uWin: Math.max(1, 5 / 4 * v.f / v.D) });
-      this.target(S, S, [img, i]); await this.draw(S, S, 256); this.free(ph); tick?.(i + 1, cams.length);
+      this.target(S, S, raw, col); await this.draw(S, S, 256); this.free(ph);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, S, S, gl.RGBA, gl.UNSIGNED_BYTE, px); for (let q = 0; q < bg.length; q++) bg[q] = px[4 * q + 1] > 127 ? 1 : 0;
+      gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, S, S, gl.RGBA, gl.UNSIGNED_BYTE, px); gl.readBuffer(gl.COLOR_ATTACHMENT0); const kind = sortPixels(px, bg, S);
+      gl.bindTexture(gl.TEXTURE_2D, mask); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, S, S, gl.RED, gl.UNSIGNED_BYTE, kind); this.use(FS_MASK, { uWas: raw, uBg: mask }); this.target(S, S, [img, i]); await this.draw(S, S); tick?.(i + 1, cams.length);
     }
-    this.free(bump); return img;
+    this.free(raw, col, mask); return img;
   }
   viewU(vc, S) { return { uRs: vc.flatMap(v => T3(v.R)), uCs: vc.flatMap(v => v.C), uFs: vc.map(v => v.f), uS: S, uD0: vc.map(v => v.D) }; }
   sheet(n) { const cols = Math.max(1, Math.floor(1024 / n[0])), rows = Math.max(1, Math.min(Math.floor(1024 / n[1]), Math.ceil(n[2] / cols))); return { cols, per: cols * rows, w: cols * n[0], h: rows * n[1] }; }
@@ -172,28 +195,36 @@ export class Recon {
     }
     this.free(t); return out;
   }
+  async half(img, S, n) { // all pictures at half the size
+    const gl = this.gl, t = this.arr(gl.RGB10_A2, S, n, gl.LINEAR); for (let i = 0; i < n; i++) { this.use(FS_HALF, { uImg: img, uI: i, uS: S }); this.target(S, S, [t, i]); await this.draw(S, S); } return t;
+  }
   neighbours(vc, i, target) {
     const dir = vc.map(v => { const d = v.C.map((c, k) => c - target[k]), L = Math.hypot(...d); return d.map(x => x / L); });
     return vc.map((_, j) => ({ j, a: Math.acos(Math.min(1, dot(dir[i], dir[j]))) * 180 / Math.PI })).filter(e => e.j !== i && e.a > 4 && e.a < 50).sort((p, q) => Math.abs(p.a - 16) - Math.abs(q.a - 16)).slice(0, 6).map(e => e.j);
   }
-  async depth(vc, img, S, target, hull, O, n, h, tick, iters = 6) {
+  async depth(vc, img, S, target, hull, O, n, h, tick, iters = 3) {
     const gl = this.gl, N = vc.length, dep = this.arr(gl.RG16F, S, N, gl.NEAREST), out = this.arr(gl.RG16F, S, N, gl.NEAREST), nb = vc.map((_, i) => this.neighbours(vc, i, target));
     const vol = this.make(gl.TEXTURE_3D, gl.LINEAR); gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, ...n, 0, gl.RED, gl.UNSIGNED_BYTE, hull.map(v => v * 255));
-    const rg = this.tex2(gl.RGBA32F, S, S), st = [0, 1].map(() => this.tex2(gl.RGBA32F, S, S)), co = [0, 1].map(() => this.tex2(gl.R32F, S, S)), six = (a, f) => [0, 1, 2, 3, 4, 5].flatMap(k => f(a[k] ?? a[0]));
-    let tile = 128;
+    // The large shape is found on small pictures and refined on larger ones.
+    const levels = [{ S, img }]; while (levels[0].S > 160 && levels.length < 4) { const s = levels[0].S >> 1; levels.unshift({ S: s, img: await this.half(levels[0].img, s, N) }); }
+    for (const l of levels) Object.assign(l, { rg: this.tex2(gl.RGBA32F, l.S, l.S), st: [0, 1].map(() => this.tex2(gl.RGBA32F, l.S, l.S)), co: [0, 1].map(() => this.tex2(gl.RG32F, l.S, l.S)), tile: 128 });
+    const six = (a, f) => [0, 1, 2, 3, 4, 5].flatMap(k => f(a[k] ?? a[0])), rounds = k => k ? iters : 8;
     for (let i = 0; i < N; i++) {
-      const v = vc[i], s = nb[i];
-      this.use(FS_RANGE, { uR: T3(v.R), uC: v.C, uO: O, uF: v.f, uS: S, uH: h, uHull: vol, uImg: img, uI: i }); this.target(S, S, rg); await this.draw(S, S);
-      if (s.length >= 2) for (let k = 0; k <= iters; k++) {
-        const rel = j => { const A = vc[j].R, B = v.R, M = []; for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) M.push(A[r * 3] * B[c * 3] + A[r * 3 + 1] * B[c * 3 + 1] + A[r * 3 + 2] * B[c * 3 + 2]); return M; };
-        const tr = j => { const A = vc[j].R, d = v.C.map((c, q) => c - vc[j].C[q]); return [0, 1, 2].map(r => dot(A.slice(r * 3, r * 3 + 3), d)); };
-        this.use(FS_PM, { uState: st[k & 1], uCost: co[k & 1], uRange: rg, uImg: img, uRel: six(s, rel), uTr: six(s, tr), uFs: six(s, j => [vc[j].f]), uIdx: six(s, j => [j]), uRef: i, uN: s.length, uIter: k, uInit: k ? 0 : 1, uF: v.f, uS: S });
-        this.target(S, S, st[1 - (k & 1)], co[1 - (k & 1)]); const t0 = performance.now(); await this.draw(S, S, tile); if (performance.now() - t0 < 150) tile = Math.min(tile * 2, S); tick?.(i + (k + 1) / (iters + 1), N);
+      const v = vc[i], s = nb[i], rel = j => { const A = vc[j].R, B = v.R, M = []; for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) M.push(A[r * 3] * B[c * 3] + A[r * 3 + 1] * B[c * 3 + 1] + A[r * 3 + 2] * B[c * 3 + 2]); return M; };
+      const tr = j => { const A = vc[j].R, d = v.C.map((c, q) => c - vc[j].C[q]); return [0, 1, 2].map(r => dot(A.slice(r * 3, r * 3 + 3), d)); }; let prior = null, scale = 0;
+      if (s.length >= 2) for (const [q, l] of levels.entries()) {
+        const { st, co, rg } = l, z = l.S / S, n1 = rounds(q); this.use(FS_RANGE, { uR: T3(v.R), uC: v.C, uO: O, uF: v.f * z, uS: l.S, uH: h, uHull: vol, uImg: l.img, uI: i }); this.target(l.S, l.S, rg); await this.draw(l.S, l.S);
+        for (let k = 0; k <= n1; k++) {
+          this.use(FS_PM, { uState: st[k & 1], uCost: co[k & 1], uRange: rg, uPrior: prior ?? this.none, uHas: scale, uImg: l.img, uRel: six(s, rel), uTr: six(s, tr), uFs: six(s, j => [vc[j].f * z]), uIdx: six(s, j => [j]), uRef: i, uN: s.length, uNoise: 6e-5 * (512 / l.S) ** 1.7, uSmooth: .3, uNear: .3, uH: h, uIter: k + (q ? 3 : 0), uInit: k ? 0 : 1, uF: v.f * z, uS: l.S });
+          this.target(l.S, l.S, st[1 - (k & 1)], co[1 - (k & 1)]); const t0 = performance.now(); await this.draw(l.S, l.S, l.tile); if (performance.now() - t0 < 150) l.tile = Math.min(l.tile * 2, l.S);
+        }
+        prior = st[1 - (n1 & 1)]; l.cost = co[1 - (n1 & 1)]; scale = .5;
       }
-      const l = (iters + 1) & 1; this.use(FS_PACK, { uState: st[l], uCost: co[l], uRange: rg, uF: v.f, uS: S, uD0: v.D }); this.target(S, S, [dep, i]); if (s.length >= 2) await this.draw(S, S); else { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+      tick?.(i + 1, N); const { rg, cost } = levels[levels.length - 1];
+      this.target(S, S, [dep, i]); if (prior) { this.use(FS_PACK, { uState: prior, uCost: cost, uRange: rg, uF: v.f, uS: S, uD0: v.D, uR: T3(v.R), uC: v.C, uBump: this.bump ?? this.none }); this.target(S, S, [dep, i]); await this.draw(S, S); } else { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
     }
     for (let i = 0; i < N; i++) { this.use(FS_CHECK(N), { ...this.viewU(vc, S), uDep: dep, uRef: i, uIdx: six(nb[i], j => [j ?? 0]), uN: nb[i].length }); this.target(S, S, [out, i]); await this.draw(S, S); }
-    await this.sync(); this.free(dep, vol, rg, ...st, ...co); return out;
+    await this.sync(); this.free(dep, vol, ...levels.flatMap((l, k) => [l.rg, ...l.st, ...l.co, ...(k < levels.length - 1 ? [l.img] : [])])); return out;
   }
   points(vc, dep, S) { // every measured pixel as a point on the mat, x y z x y z ...
     const gl = this.gl, buf = new Float32Array(S * S * 4), out = [];
@@ -203,31 +234,22 @@ export class Recon {
     }
     return out;
   }
-  // sets: [{vc, img, dep, T?, S?, extra?}], one per object position; T = {R, t} moves that position into the common frame.
-  // extra marks a coarser measurement of a position, used only to fill gaps in the fine one.
-  // Returns the signed field (negative inside), the confidence and, on request, the brightness.
+  // sets: [{vc, img, dep, T?}], one per object position; T = {R, t} moves that position into the common frame.
+  // Returns the votes of all photos per voxel, see field.js, and on request the brightness (-1: not measured).
   async fuse(sets, S, O, n, h, trunc, tick, wantGray) {
-    const gl = this.gl, p = this.sheet(n), t = this.tex2(gl.RGBA16F, p.w, p.h), tg = wantGray ? this.tex2(gl.RGBA16F, p.w, p.h) : null, m = n[0] * n[1], f = new Float32Array(m * n[2]), w = new Float32Array(m * n[2]), gray = wantGray ? new Float32Array(m * n[2]) : null, buf = sets.map(() => new Float32Array(p.w * p.h * 4)), bg = wantGray ? new Float32Array(p.w * p.h * 4) : null, many = sets.filter(s => !s.extra).length > 1;
-    const views = sets.map(s => this.viewU(s.T ? s.vc.map(v => joinCamera(s.T, v)) : s.vc, s.S ?? S));
+    const gl = this.gl, p = this.sheet(n), t = this.tex2(gl.RGBA16F, p.w, p.h), tg = wantGray ? this.tex2(gl.RGBA16F, p.w, p.h) : null, m = n[0] * n[1], N = m * n[2], many = sets.length > 1, buf = new Float32Array(p.w * p.h * 4);
+    const [s, ww, fr, b, below] = [0, 0, 0, 0, 0].map(() => new Float32Array(N)), seen = new Uint8Array(N), [gs, gw] = wantGray ? [new Float32Array(N), new Float32Array(N)] : [], views = sets.map(s => this.viewU(s.T ? s.vc.map(v => joinCamera(s.T, v)) : s.vc, S));
     for (let z0 = 0; z0 < n[2]; z0 += p.per) {
-      const gsum = wantGray ? new Float32Array(p.w * p.h) : null, gwt = wantGray ? new Float32Array(p.w * p.h) : null;
-      for (const [k, s] of sets.entries()) {
-        this.use(FS_FUSE(s.vc.length), { ...views[k], uImg: s.img, uDep: s.dep, uO: O, uH: h, uZ: z0, uN3: [n[0], n[1], p.cols], uT: trunc }); this.target(p.w, p.h, ...(tg ? [t, tg] : [t])); await this.draw(p.w, p.h, 128);
-        gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, buf[k]); if (wantGray && !s.extra) { gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, bg); gl.readBuffer(gl.COLOR_ATTACHMENT0); for (let i = 0; i < gsum.length; i++) { gsum[i] += bg[4 * i]; gwt[i] += bg[4 * i + 1]; } }
-      }
-      for (let z = z0; z < Math.min(n[2], z0 + p.per); z++) for (let q = 0, o = z * m; q < m; q++, o++) {
-        const x = q % n[0], y = (q / n[0]) | 0, i = (Math.floor((z - z0) / p.cols) * n[1] + y) * p.w + (z - z0) % p.cols * n[0] + x; // place in the sheet
-        let s = 0, ww = 0, fr = 0, b = 0, seen = 0, s2 = 0, w2 = 0; for (let j = 0; j < buf.length; j++) { const a = buf[j]; if (sets[j].extra) { s2 += a[4 * i]; w2 += a[4 * i + 1]; continue; } s += a[4 * i]; ww += a[4 * i + 1]; fr += a[4 * i + 2]; const c = a[4 * i + 3], q = Math.floor(c / 128); seen += q; b += c - 128 * q; }
-        const cf = Math.max(0, b - 1) * .45; fr = Math.max(0, fr - .5) * .5; let v, c; if (ww < .3 && fr < ww + w2) { s = s2 * .25; ww = w2 * .25; } // only where the fine measurement has nothing
-        if (ww < .3) { const empty = seen < 3 || cf + fr > .4; v = empty ? 1 : -1; c = empty ? 1 : .15; }
-        else { const p = Math.min(fr, ww * .5), q = Math.min(cf, ww); v = (s + p + q) / (ww + p + q); c = Math.min(ww, 4); }
-        if (many || O[2] < 0) { // nothing lies below the mat, in any position
-          const X = [O[0] + (x + .5) * h, O[1] + (y + .5) * h, O[2] + (z + .5) * h]; for (const { T } of sets) { const zz = T ? T.R[2] * (X[0] - T.t[0]) + T.R[5] * (X[1] - T.t[1]) + T.R[8] * (X[2] - T.t[2]) : X[2], out = Math.min(1, (-zz - (many ? .3 : 0)) / trunc); if (out > v) { v = out; c = Math.max(c, 1); } }
-        }
-        f[o] = v; w[o] = c; if (gray) gray[o] = gwt[i] > .2 ? gsum[i] / gwt[i] : -1; // -1: not measured
+      const each = f => { for (let z = z0; z < Math.min(n[2], z0 + p.per); z++) for (let y = 0, o = z * m; y < n[1]; y++) for (let x = 0, i = 4 * ((Math.floor((z - z0) / p.cols) * n[1] + y) * p.w + (z - z0) % p.cols * n[0]); x < n[0]; x++, i += 4) f(o++, i, x, y, z); };
+      for (const [k, q] of sets.entries()) {
+        this.use(FS_FUSE(q.vc.length), { ...views[k], uImg: q.img, uDep: q.dep, uO: O, uH: h, uZ: z0, uN3: [n[0], n[1], p.cols], uT: trunc }); this.target(p.w, p.h, ...(tg ? [t, tg] : [t])); await this.draw(p.w, p.h, 128);
+        gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, buf); each((o, i) => { s[o] += buf[i]; ww[o] += buf[i + 1]; fr[o] += buf[i + 2]; const c = Math.floor(buf[i + 3] / 128); b[o] += buf[i + 3] - 128 * c; if (c >= 3) seen[o] = 1; });
+        if (tg) { gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, p.w, p.h, gl.RGBA, gl.FLOAT, buf); gl.readBuffer(gl.COLOR_ATTACHMENT0); each((o, i) => { gs[o] += buf[i]; gw[o] += buf[i + 1]; }); }
+        const T = q.T; if (many || O[2] < 0) each((o, i, x, y, z) => { // nothing lies below the mat, in any position
+          const X = O[0] + (x + .5) * h, Y = O[1] + (y + .5) * h, Z = O[2] + (z + .5) * h, zz = T ? T.R[2] * (X - T.t[0]) + T.R[5] * (Y - T.t[1]) + T.R[8] * (Z - T.t[2]) : Z; below[o] = Math.max(below[o], (-zz - (many ? .3 : 0)) / trunc); });
       } tick?.(Math.min(n[2], z0 + p.per), n[2]);
     }
-    this.free(t, ...(tg ? [tg] : [])); return { f, w, gray };
+    this.free(t, ...(tg ? [tg] : [])); return { s, ww, fr, b, seen, below, gray: gs?.map((v, i) => gw[i] > .2 ? v / gw[i] : -1) };
   }
   async picture(tex, layer, S, paint) { // debug image: paint(pixels of a layer, output bytes)
     const gl = this.gl, depth = paint === 'depth', px = depth ? new Float32Array(S * S * 4) : new Uint8Array(S * S * 4), out = new Uint8ClampedArray(S * S * 4); this.target(S, S, [tex, layer]); gl.readPixels(0, 0, S, S, gl.RGBA, depth ? gl.FLOAT : gl.UNSIGNED_BYTE, px);
